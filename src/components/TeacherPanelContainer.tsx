@@ -5,6 +5,7 @@ import {
   addLessonToCourse,
   assignStudentToCourse,
   createCourse,
+  createTeacherAccountAdmin,
   createTeacherAuditLog,
   createTeacherNote,
   deleteCourse,
@@ -18,28 +19,13 @@ import {
   publishTemplateAsActiveCourse,
   updateCourse,
   updateStudentProfileStaff,
+  updateTeacherAccessAdmin,
   type CourseFormPayload,
+  type CreateTeacherPayload,
   type LessonFormPayload,
   type StaffStudentEditPayload,
+  type TeacherAccessPayload,
 } from '../campus/firestoreCampus';
-import {
-  addTestLesson,
-  assignTestStudentToCourse,
-  createTestAuditLog,
-  createTestCourse,
-  createTestTeacherNote,
-  deleteTestCourse,
-  deleteTestEnrollment,
-  deleteTestLesson,
-  deleteTestTeacherNote,
-  listTestAllEnrollments,
-  listTestAuditLogs,
-  listTestCourseLessons,
-  listTestTeacherNotes,
-  publishTestTemplateAsActiveCourse,
-  updateTestCourse,
-  updateTestStudentProfile,
-} from '../campus/testMode';
 import type {
   AuditTargetType,
   CampusCourse,
@@ -53,9 +39,11 @@ import type {
 import TeacherActiveCoursesSection from './teacher/TeacherActiveCoursesSection';
 import TeacherAssignmentsSection from './teacher/TeacherAssignmentsSection';
 import TeacherAuditSection from './teacher/TeacherAuditSection';
+import TeacherGradingSection from './teacher/TeacherGradingSection';
 import TeacherDashboardSection from './teacher/TeacherDashboardSection';
 import TeacherSqlStatusSection from './teacher/TeacherSqlStatusSection';
 import TeacherStudentsSection from './teacher/TeacherStudentsSection';
+import TeacherTeachersSection from './teacher/TeacherTeachersSection';
 import TeacherTemplatesSection from './teacher/TeacherTemplatesSection';
 
 interface TeacherPanelContainerProps {
@@ -65,11 +53,6 @@ interface TeacherPanelContainerProps {
   courses: CampusCourse[];
   users: CampusUserProfile[];
   isAdmin: boolean;
-  isTestMode: boolean;
-  seeding: boolean;
-  seedingStudents: boolean;
-  onSeedStarterCourses: () => Promise<void>;
-  onSeedDemoStudents: () => Promise<void>;
   onDataChanged: () => Promise<void>;
   onNavigateSection: (section: TeacherSectionId) => void;
 }
@@ -81,11 +64,6 @@ export default function TeacherPanelContainer({
   courses,
   users,
   isAdmin,
-  isTestMode,
-  seeding,
-  seedingStudents,
-  onSeedStarterCourses,
-  onSeedDemoStudents,
   onDataChanged,
   onNavigateSection,
 }: TeacherPanelContainerProps) {
@@ -101,27 +79,21 @@ export default function TeacherPanelContainer({
   const loadPanelRecords = useCallback(async () => {
     setLoadingPanel(true);
     try {
-      if (isTestMode) {
-        setEnrollments(listTestAllEnrollments());
-        setTeacherNotes(listTestTeacherNotes());
-        setAuditLogs(listTestAuditLogs());
-      } else {
-        const [loadedEnrollments, loadedNotes, loadedLogs] = await Promise.all([
-          listAllEnrollments(),
-          listTeacherNotes(),
-          listTeacherAuditLogs(),
-        ]);
-        setEnrollments(loadedEnrollments);
-        setTeacherNotes(loadedNotes);
-        setAuditLogs(loadedLogs);
-      }
+      const [loadedEnrollments, loadedNotes, loadedLogs] = await Promise.all([
+        listAllEnrollments(),
+        listTeacherNotes(),
+        listTeacherAuditLogs(),
+      ]);
+      setEnrollments(loadedEnrollments);
+      setTeacherNotes(loadedNotes);
+      setAuditLogs(loadedLogs);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'No fue posible cargar los datos del panel.';
       setFeedback({ type: 'error', message: msg });
     } finally {
       setLoadingPanel(false);
     }
-  }, [isTestMode]);
+  }, []);
 
   useEffect(() => {
     void loadPanelRecords();
@@ -136,31 +108,21 @@ export default function TeacherPanelContainer({
     }) => {
       try {
         const { ipAddress, deviceInfo } = await collectClientAuditMeta();
-        const created = isTestMode
-          ? createTestAuditLog({
-              actor: actorProfile,
-              action: entry.action,
-              targetType: entry.targetType,
-              targetName: entry.targetName,
-              details: entry.details,
-              ipAddress,
-              deviceInfo,
-            })
-          : await createTeacherAuditLog({
-              actor: actorProfile,
-              action: entry.action,
-              targetType: entry.targetType,
-              targetName: entry.targetName,
-              details: entry.details,
-              ipAddress,
-              deviceInfo,
-            });
+        const created = await createTeacherAuditLog({
+          actor: actorProfile,
+          action: entry.action,
+          targetType: entry.targetType,
+          targetName: entry.targetName,
+          details: entry.details,
+          ipAddress,
+          deviceInfo,
+        });
         setAuditLogs((prev) => [created, ...prev]);
       } catch {
         // Do not block primary UI flow if audit metadata fails transiently
       }
     },
-    [actorProfile, isTestMode]
+    [actorProfile]
   );
 
   const runAction = async (
@@ -196,14 +158,23 @@ export default function TeacherPanelContainer({
     [courses]
   );
 
+  const scopedEnrollments = useMemo(() => {
+    if (
+      !isAdmin &&
+      actorProfile.role === 'teacher' &&
+      Array.isArray(actorProfile.assignedCourseIds)
+    ) {
+      const allowedSet = new Set(actorProfile.assignedCourseIds);
+      return enrollments.filter((e) => allowedSet.has(e.courseId));
+    }
+    return enrollments;
+  }, [actorProfile.assignedCourseIds, actorProfile.role, enrollments, isAdmin]);
+
   const loadLessons = useCallback(
     async (courseId: string): Promise<CampusLesson[]> => {
-      if (isTestMode) {
-        return listTestCourseLessons(courseId);
-      }
       return listCourseLessons(courseId);
     },
-    [isTestMode]
+    []
   );
 
   // --- Assignment Handlers ---
@@ -214,19 +185,11 @@ export default function TeacherPanelContainer({
   }) => {
     await runAction(async () => {
       for (const course of params.courses) {
-        if (isTestMode) {
-          assignTestStudentToCourse({
-            student: params.student,
-            course,
-            paymentReference: params.reference,
-          });
-        } else {
-          await assignStudentToCourse({
-            student: params.student,
-            course,
-            paymentReference: params.reference,
-          });
-        }
+        await assignStudentToCourse({
+          student: params.student,
+          course,
+          paymentReference: params.reference,
+        });
       }
       const titles = params.courses.map((c) => c.title).join(', ');
       await recordAudit({
@@ -244,11 +207,7 @@ export default function TeacherPanelContainer({
 
   const handleRemoveEnrollment = async (enrollment: CampusEnrollment) => {
     await runAction(async () => {
-      if (isTestMode) {
-        deleteTestEnrollment(enrollment.id);
-      } else {
-        await deleteEnrollmentAdmin(enrollment.id);
-      }
+      await deleteEnrollmentAdmin(enrollment.id);
       await recordAudit({
         action: 'RETIRAR_CURSO_ESTUDIANTE',
         targetType: 'enrollment',
@@ -286,11 +245,7 @@ export default function TeacherPanelContainer({
         changes.push('fechas de documento/nacimiento');
       }
 
-      if (isTestMode) {
-        updateTestStudentProfile(student.uid, payload);
-      } else {
-        await updateStudentProfileStaff(student.uid, payload);
-      }
+      await updateStudentProfileStaff(student.uid, payload);
 
       await recordAudit({
         action: 'EDITAR_ESTUDIANTE',
@@ -307,9 +262,7 @@ export default function TeacherPanelContainer({
 
   const handleAddNote = async (student: CampusUserProfile, content: string) => {
     await runAction(async () => {
-      const created = isTestMode
-        ? createTestTeacherNote({ student, author: actorProfile, content })
-        : await createTeacherNote({ student, author: actorProfile, content });
+      const created = await createTeacherNote({ student, author: actorProfile, content });
       setTeacherNotes((prev) => [created, ...prev]);
 
       await recordAudit({
@@ -323,11 +276,7 @@ export default function TeacherPanelContainer({
 
   const handleDeleteNote = async (note: TeacherStudentNote) => {
     await runAction(async () => {
-      if (isTestMode) {
-        deleteTestTeacherNote(note.id);
-      } else {
-        await deleteTeacherNote(note.id);
-      }
+      await deleteTeacherNote(note.id);
       setTeacherNotes((prev) => prev.filter((n) => n.id !== note.id));
 
       await recordAudit({
@@ -345,11 +294,7 @@ export default function TeacherPanelContainer({
     firstLesson?: LessonFormPayload
   ) => {
     await runAction(async () => {
-      if (isTestMode) {
-        createTestCourse(ownerUid, { ...payload, isPublished: false }, firstLesson);
-      } else {
-        await createCourse(ownerUid, { ...payload, isPublished: false }, firstLesson);
-      }
+      await createCourse(ownerUid, { ...payload, isPublished: false }, firstLesson);
       await recordAudit({
         action: 'CREAR_PLANTILLA',
         targetType: 'template',
@@ -364,11 +309,7 @@ export default function TeacherPanelContainer({
 
   const handleUpdateTemplate = async (course: CampusCourse, payload: CourseFormPayload) => {
     await runAction(async () => {
-      if (isTestMode) {
-        updateTestCourse(course.id, { ...payload, isPublished: false }, course.lessonCount);
-      } else {
-        await updateCourse(course.id, { ...payload, isPublished: false }, course.lessonCount);
-      }
+      await updateCourse(course.id, { ...payload, isPublished: false }, course.lessonCount);
       await recordAudit({
         action: 'EDITAR_PLANTILLA',
         targetType: 'template',
@@ -381,11 +322,7 @@ export default function TeacherPanelContainer({
 
   const handleDeleteTemplate = async (course: CampusCourse) => {
     await runAction(async () => {
-      if (isTestMode) {
-        deleteTestCourse(course.id);
-      } else {
-        await deleteCourse(course.id);
-      }
+      await deleteCourse(course.id);
       await recordAudit({
         action: 'ELIMINAR_PLANTILLA',
         targetType: 'template',
@@ -402,21 +339,12 @@ export default function TeacherPanelContainer({
     endDate: string;
   }) => {
     await runAction(async () => {
-      if (isTestMode) {
-        publishTestTemplateAsActiveCourse({
-          ownerUid,
-          template: params.template,
-          startDate: params.startDate,
-          endDate: params.endDate,
-        });
-      } else {
-        await publishTemplateAsActiveCourse({
-          ownerUid,
-          template: params.template,
-          startDate: params.startDate,
-          endDate: params.endDate,
-        });
-      }
+      await publishTemplateAsActiveCourse({
+        ownerUid,
+        template: params.template,
+        startDate: params.startDate,
+        endDate: params.endDate,
+      });
       await recordAudit({
         action: 'PUBLICAR_PLANTILLA',
         targetType: 'course',
@@ -432,11 +360,7 @@ export default function TeacherPanelContainer({
   // --- Active Courses & Lessons Handlers ---
   const handleCreateActiveCourse = async (payload: CourseFormPayload) => {
     await runAction(async () => {
-      if (isTestMode) {
-        createTestCourse(ownerUid, { ...payload, isPublished: true });
-      } else {
-        await createCourse(ownerUid, { ...payload, isPublished: true });
-      }
+      await createCourse(ownerUid, { ...payload, isPublished: true });
       await recordAudit({
         action: 'CREAR_CURSO_ACTIVO',
         targetType: 'course',
@@ -451,11 +375,7 @@ export default function TeacherPanelContainer({
 
   const handleUpdateCourse = async (course: CampusCourse, payload: CourseFormPayload) => {
     await runAction(async () => {
-      if (isTestMode) {
-        updateTestCourse(course.id, { ...payload, isPublished: true }, course.lessonCount);
-      } else {
-        await updateCourse(course.id, { ...payload, isPublished: true }, course.lessonCount);
-      }
+      await updateCourse(course.id, { ...payload, isPublished: true }, course.lessonCount);
       await recordAudit({
         action: 'EDITAR_CURSO_ACTIVO',
         targetType: 'course',
@@ -484,11 +404,7 @@ export default function TeacherPanelContainer({
         startDate: course.startDate ?? '',
         endDate: course.endDate ?? '',
       };
-      if (isTestMode) {
-        updateTestCourse(course.id, payload, course.lessonCount);
-      } else {
-        await updateCourse(course.id, payload, course.lessonCount);
-      }
+      await updateCourse(course.id, payload, course.lessonCount);
       await recordAudit({
         action: 'MOVER_CURSO_A_PLANTILLAS',
         targetType: 'course',
@@ -501,11 +417,7 @@ export default function TeacherPanelContainer({
 
   const handleDeleteCourse = async (course: CampusCourse) => {
     await runAction(async () => {
-      if (isTestMode) {
-        deleteTestCourse(course.id);
-      } else {
-        await deleteCourse(course.id);
-      }
+      await deleteCourse(course.id);
       await recordAudit({
         action: 'ELIMINAR_CURSO_ACTIVO',
         targetType: 'course',
@@ -519,11 +431,7 @@ export default function TeacherPanelContainer({
 
   const handleAddLesson = async (course: CampusCourse, payload: LessonFormPayload) => {
     await runAction(async () => {
-      if (isTestMode) {
-        addTestLesson(course.id, payload);
-      } else {
-        await addLessonToCourse(course.id, payload, course.lessonCount);
-      }
+      await addLessonToCourse(course.id, payload, course.lessonCount);
       await recordAudit({
         action: 'AGREGAR_LECCION',
         targetType: 'lesson',
@@ -536,11 +444,7 @@ export default function TeacherPanelContainer({
 
   const handleDeleteLesson = async (course: CampusCourse, lesson: CampusLesson) => {
     await runAction(async () => {
-      if (isTestMode) {
-        deleteTestLesson(course.id, lesson.id);
-      } else {
-        await deleteLessonFromCourse(course.id, lesson.id, course.lessonCount);
-      }
+      await deleteLessonFromCourse(course.id, lesson.id, course.lessonCount);
       await recordAudit({
         action: 'ELIMINAR_LECCION',
         targetType: 'lesson',
@@ -549,6 +453,39 @@ export default function TeacherPanelContainer({
       });
       await onDataChanged();
     }, `Lección "${lesson.title}" eliminada.`);
+  };
+
+  // --- Teachers Management Handlers ---
+  const handleCreateTeacher = async (payload: CreateTeacherPayload) => {
+    await runAction(async () => {
+      const created = await createTeacherAccountAdmin(payload);
+      await recordAudit({
+        action: 'CREAR_PROFESOR',
+        targetType: 'student',
+        targetName: `${created.displayName} (CC ${created.cedula})`,
+        details: `Nuevo profesor creado con ${payload.assignedCourseIds.length} curso(s) asignado(s) y ${payload.allowedPanels.length} panel(es) habilitado(s).`,
+      });
+      await onDataChanged();
+    }, `Profesor ${payload.firstName.trim()} ${payload.firstLastName.trim()} agregado correctamente.`);
+  };
+
+  const handleUpdateTeacherAccess = async (
+    targetUser: CampusUserProfile,
+    payload: TeacherAccessPayload
+  ) => {
+    await runAction(async () => {
+      await updateTeacherAccessAdmin(targetUser.uid, payload);
+      await recordAudit({
+        action: payload.role === 'teacher' ? 'EDITAR_PERMISOS_PROFESOR' : 'QUITAR_ROL_PROFESOR',
+        targetType: 'student',
+        targetName: `${targetUser.displayName} (CC ${targetUser.cedula})`,
+        details:
+          payload.role === 'teacher'
+            ? `Permisos docentes actualizados: ${payload.assignedCourseIds.length} curso(s) y ${payload.allowedPanels.length} panel(es).`
+            : 'Se retiró el rol de profesor y se restableció a estudiante.',
+      });
+      await onDataChanged();
+    }, payload.role === 'teacher' ? `Permisos de ${targetUser.displayName} guardados.` : `Rol docente retirado de ${targetUser.displayName}.`);
   };
 
   if (loadingPanel) {
@@ -593,13 +530,18 @@ export default function TeacherPanelContainer({
         <TeacherDashboardSection
           courses={courses}
           users={users}
-          enrollments={enrollments}
-          isAdmin={isAdmin}
-          seeding={seeding}
-          seedingStudents={seedingStudents}
-          onSeedStarterCourses={onSeedStarterCourses}
-          onSeedDemoStudents={onSeedDemoStudents}
+          enrollments={scopedEnrollments}
           onNavigateSection={onNavigateSection}
+        />
+      )}
+
+      {activeSection === 'teacher-grading' && (
+        <TeacherGradingSection
+          courses={courses}
+          users={users}
+          enrollments={scopedEnrollments}
+          actorProfile={actorProfile}
+          onAudit={recordAudit}
         />
       )}
 
@@ -607,7 +549,7 @@ export default function TeacherPanelContainer({
         <TeacherAssignmentsSection
           students={students}
           activeCourses={activeCourses}
-          enrollments={enrollments}
+          enrollments={scopedEnrollments}
           busy={busy}
           onAssignCourses={handleAssignCourses}
           onRemoveEnrollment={handleRemoveEnrollment}
@@ -625,12 +567,22 @@ export default function TeacherPanelContainer({
         />
       )}
 
+      {activeSection === 'teacher-teachers' && isAdmin && (
+        <TeacherTeachersSection
+          users={users}
+          courses={courses}
+          currentActorUid={actorProfile.uid}
+          busy={busy}
+          onCreateTeacher={handleCreateTeacher}
+          onUpdateTeacherAccess={handleUpdateTeacherAccess}
+        />
+      )}
+
       {activeSection === 'teacher-templates' && (
         <TeacherTemplatesSection
           templates={templates}
           actorProfile={actorProfile}
           defaultInstructorName={actorProfile.displayName}
-          isTestMode={isTestMode}
           busy={busy}
           loadLessons={loadLessons}
           onCreateTemplate={handleCreateTemplate}
@@ -648,7 +600,6 @@ export default function TeacherPanelContainer({
           activeCourses={activeCourses}
           actorProfile={actorProfile}
           defaultInstructorName={actorProfile.displayName}
-          isTestMode={isTestMode}
           busy={busy}
           onCreateActiveCourse={handleCreateActiveCourse}
           onUpdateCourse={handleUpdateCourse}
@@ -660,9 +611,7 @@ export default function TeacherPanelContainer({
 
       {activeSection === 'teacher-audit' && <TeacherAuditSection logs={auditLogs} />}
 
-      {activeSection === 'teacher-sql-status' && (
-        <TeacherSqlStatusSection isTestMode={isTestMode} />
-      )}
+      {activeSection === 'teacher-sql-status' && <TeacherSqlStatusSection />}
     </div>
   );
 }

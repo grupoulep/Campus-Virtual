@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
-import { Clock, Loader2, LogOut, RefreshCw, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Clock, Loader2, LogOut, RefreshCw, Wrench, XCircle } from 'lucide-react';
 import { CampusAuthProvider, useCampusAuth } from '../campus/CampusAuthContext';
+import { fetchSqlCapacityState, type SqlCapacityState } from '../campus/sqlSync';
 import CampusLoginPanel from '../components/CampusLoginPanel';
 import CampusWorkspace from '../components/CampusWorkspace';
 import ErrorBoundary from '../components/ErrorBoundary';
+import HelpSupportButton from '../components/HelpSupportButton';
 import SiteLayout from '../components/SiteLayout';
 import { withBase } from '../security/paths';
 import { getMediaData } from '../security/vault';
@@ -117,12 +119,121 @@ function AccountApprovalGate() {
   );
 }
 
-function CampusGateway() {
-  const { authReady, firebaseUser, profile, isApproved, isTestMode } = useCampusAuth();
-  const media = getMediaData();
+function PlatformMaintenanceGate({
+  signedIn,
+  onRetry,
+  onLogout,
+}: {
+  signedIn: boolean;
+  onRetry: () => Promise<void>;
+  onLogout?: () => void;
+}) {
+  const [checking, setChecking] = useState(false);
 
-  if (authReady && (firebaseUser || isTestMode) && profile && isApproved) {
-    return <CampusWorkspace />;
+  const handleRetry = async () => {
+    setChecking(true);
+    try {
+      await onRetry();
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <section className="relative z-10 w-full max-w-2xl mx-auto px-4 sm:px-8 py-12 sm:py-16">
+      <div className="bg-white rounded-2xl border border-amber-200 p-7 sm:p-10 space-y-6 shadow-sm">
+        <div className="flex items-start gap-4">
+          <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <Wrench className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-amber-700">
+              Campus Virtual · Aviso del sistema
+            </p>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-blue-950 tracking-tight mt-0.5">
+              La plataforma se encuentra en mantenimiento
+            </h1>
+            <p className="text-sm text-slate-600 mt-2 leading-relaxed">
+              En este momento estamos realizando labores de mantenimiento en el Campus Virtual. El
+              acceso y los cambios para estudiantes están temporalmente suspendidos; por favor,
+              intenta ingresar nuevamente más tarde.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void handleRetry()}
+            className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 text-sky-300 ${checking ? 'animate-spin' : ''}`} />
+            <span>{checking ? 'Verificando...' : 'Verificar nuevamente'}</span>
+          </button>
+          {signedIn && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ml-auto"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Cerrar sesión</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function CampusGateway() {
+  const { authReady, firebaseUser, profile, isApproved, isAdmin, isTeacher, logout } =
+    useCampusAuth();
+  const media = getMediaData();
+  const isStaff = isAdmin || isTeacher;
+
+  const [sqlCapacity, setSqlCapacity] = useState<SqlCapacityState>({
+    maintenanceActive: false,
+    thresholdPercent: 85,
+    checkedAtIso: '',
+  });
+
+  const refreshSqlCapacity = useCallback(async () => {
+    const next = await fetchSqlCapacityState();
+    setSqlCapacity(next);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const next = await fetchSqlCapacityState();
+      if (active) {
+        setSqlCapacity(next);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const studentBlockedByMaintenance = Boolean(
+    sqlCapacity.maintenanceActive && firebaseUser && profile && !isStaff
+  );
+
+  if (
+    authReady &&
+    firebaseUser &&
+    profile &&
+    isApproved &&
+    !studentBlockedByMaintenance
+  ) {
+    return <CampusWorkspace sqlMaintenanceActive={sqlCapacity.maintenanceActive} />;
   }
 
   return (
@@ -146,10 +257,16 @@ function CampusGateway() {
             <Loader2 className="w-6 h-6 animate-spin text-sky-600" />
             <span>Verificando acceso al Campus Virtual...</span>
           </div>
+        ) : studentBlockedByMaintenance ? (
+          <PlatformMaintenanceGate
+            signedIn
+            onRetry={refreshSqlCapacity}
+            onLogout={() => void logout()}
+          />
         ) : firebaseUser && profile && !isApproved ? (
           <AccountApprovalGate />
         ) : (
-          <CampusLoginPanel />
+          <CampusLoginPanel maintenanceActive={sqlCapacity.maintenanceActive} />
         )}
       </main>
     </SiteLayout>
@@ -161,6 +278,7 @@ export default function HomePage() {
     <ErrorBoundary>
       <CampusAuthProvider>
         <CampusGateway />
+        <HelpSupportButton />
       </CampusAuthProvider>
     </ErrorBoundary>
   );

@@ -19,9 +19,15 @@ import {
   auth,
   cedulaToCampusEmail,
   composeFullName,
+  createSecondaryTeacherAuthAccount,
   db,
   extractCedulaFromEmail,
   handleFirestoreError,
+  isStrongPassword,
+  isValidCedula,
+  isValidContactEmail,
+  isValidPhone,
+  normalizeCedula,
   normalizePhone,
   OperationType,
   PRIMARY_ADMIN_CEDULA,
@@ -32,10 +38,10 @@ import {
   syncEnrollmentToSql,
   syncPanelEntryGradeToSql,
   syncPanelEntryToSql,
+  syncUserToSql,
 } from './sqlSync';
-import { STARTER_COURSES } from './starterCourses';
-import { DEMO_STUDENTS } from './starterStudents';
 import {
+  ASSIGNABLE_TEACHER_PANELS,
   BLUEPRINT_LIMITS,
   COURSE_CATEGORIES,
   COURSE_LEVELS,
@@ -52,6 +58,7 @@ import {
   type CoursePanelType,
   type CourseStructureNode,
   type TeacherAuditLog,
+  type TeacherSectionId,
   type TeacherStudentNote,
 } from './types';
 
@@ -138,6 +145,18 @@ function mapUserProfileDoc(
   const secondLastName = String(data.secondLastName ?? '');
   const composed = composeFullName({ firstName, secondName, firstLastName, secondLastName });
 
+  const validPanelIds = new Set<string>(ASSIGNABLE_TEACHER_PANELS.map((p) => p.id));
+  const assignedCourseIds = Array.isArray(data.assignedCourseIds)
+    ? data.assignedCourseIds
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        .slice(0, 50)
+    : undefined;
+  const allowedPanels = Array.isArray(data.allowedPanels)
+    ? data.allowedPanels
+        .filter((id): id is TeacherSectionId => typeof id === 'string' && validPanelIds.has(id))
+        .slice(0, 15)
+    : undefined;
+
   return {
     uid: String(data.uid ?? uid),
     cedula,
@@ -156,6 +175,8 @@ function mapUserProfileDoc(
     accountStatus,
     program: String(data.program ?? 'Formación Continua'),
     bio: String(data.bio ?? ''),
+    ...(assignedCourseIds !== undefined ? { assignedCourseIds } : {}),
+    ...(allowedPanels !== undefined ? { allowedPanels } : {}),
     createdAt: toDate(data.createdAt),
     updatedAt: toDate(data.updatedAt),
   };
@@ -392,49 +413,167 @@ export async function deleteCampusUserAdmin(userId: string): Promise<void> {
   }
 }
 
-export async function seedDemoStudents(): Promise<number> {
-  let created = 0;
-  for (const student of DEMO_STUDENTS) {
-    const ref = doc(db, 'campus_users', student.uid);
-    const path = `campus_users/${student.uid}`;
-    try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) continue;
+export interface CreateTeacherPayload {
+  firstName: string;
+  secondName: string;
+  firstLastName: string;
+  secondLastName: string;
+  cedula: string;
+  phone: string;
+  contactEmail: string;
+  password: string;
+  assignedCourseIds: string[];
+  allowedPanels: TeacherSectionId[];
+}
 
-      const displayName = composeFullName({
-        firstName: student.firstName,
-        secondName: student.secondName,
-        firstLastName: student.firstLastName,
-        secondLastName: student.secondLastName,
-      });
+export interface TeacherAccessPayload {
+  role: 'teacher' | 'student';
+  assignedCourseIds: string[];
+  allowedPanels: TeacherSectionId[];
+}
 
-      await setDoc(ref, {
-        uid: student.uid,
-        cedula: student.cedula,
-        firstName: student.firstName,
-        secondName: student.secondName,
-        firstLastName: student.firstLastName,
-        secondLastName: student.secondLastName,
-        displayName,
-        phone: student.phone,
-        birthDate: student.birthDate,
-        issueDate: student.issueDate,
-        contactEmail: student.contactEmail,
-        email: cedulaToCampusEmail(student.cedula),
-        photoURL: '',
-        role: 'student',
-        accountStatus: student.accountStatus,
-        program: student.program,
-        bio: '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      created += 1;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+function sanitizeTeacherPanels(panels: TeacherSectionId[]): TeacherSectionId[] {
+  const allowedSet = new Set<string>(ASSIGNABLE_TEACHER_PANELS.map((p) => p.id));
+  return Array.from(
+    new Set(panels.filter((p): p is TeacherSectionId => allowedSet.has(p)))
+  ).slice(0, 15);
+}
+
+function sanitizeAssignedCourseIds(courseIds: string[]): string[] {
+  return Array.from(
+    new Set(
+      courseIds
+        .map((id) => id.trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    )
+  ).slice(0, 50);
+}
+
+export async function createTeacherAccountAdmin(
+  payload: CreateTeacherPayload
+): Promise<CampusUserProfile> {
+  const cedula = normalizeCedula(payload.cedula);
+  const firstName = payload.firstName.trim().slice(0, BLUEPRINT_LIMITS.namePartMax);
+  const secondName = payload.secondName.trim().slice(0, BLUEPRINT_LIMITS.namePartMax);
+  const firstLastName = payload.firstLastName.trim().slice(0, BLUEPRINT_LIMITS.namePartMax);
+  const secondLastName = payload.secondLastName.trim().slice(0, BLUEPRINT_LIMITS.namePartMax);
+  const phone = normalizePhone(payload.phone).trim();
+  const contactEmail = payload.contactEmail.trim().toLowerCase().slice(0, BLUEPRINT_LIMITS.contactEmailMax);
+  const assignedCourseIds = sanitizeAssignedCourseIds(payload.assignedCourseIds);
+  const allowedPanels = sanitizeTeacherPanels(payload.allowedPanels);
+
+  if (!firstName || !firstLastName) {
+    throw new Error('Ingresa el primer nombre y primer apellido del profesor.');
   }
-  return created;
+  if (!isValidCedula(cedula)) {
+    throw new Error('La cédula del profesor debe tener entre 5 y 15 dígitos numéricos.');
+  }
+  if (!isValidPhone(phone)) {
+    throw new Error('Ingresa un teléfono válido (entre 7 y 20 caracteres).');
+  }
+  if (!isValidContactEmail(contactEmail)) {
+    throw new Error('Ingresa un correo electrónico válido para el profesor.');
+  }
+  if (!isStrongPassword(payload.password)) {
+    throw new Error(
+      'La contraseña debe tener al menos 8 caracteres, una mayúscula, una minúscula, un número y un símbolo.'
+    );
+  }
+  if (allowedPanels.length === 0) {
+    throw new Error('Selecciona al menos un panel al que tendrá acceso el profesor.');
+  }
+
+  const displayName = composeFullName({ firstName, secondName, firstLastName, secondLastName });
+
+  let newUid: string;
+  try {
+    newUid = await createSecondaryTeacherAuthAccount({
+      cedula,
+      password: payload.password,
+      displayName,
+    });
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/email-already-in-use') {
+      throw new Error(
+        'Ya existe una cuenta registrada con esta cédula. Usa la opción "Convertir usuario existente" para asignarle rol de profesor.'
+      );
+    }
+    throw new Error(
+      err instanceof Error
+        ? err.message
+        : 'No fue posible crear las credenciales de acceso del profesor.'
+    );
+  }
+
+  const path = `campus_users/${newUid}`;
+  const internalEmail = cedulaToCampusEmail(cedula);
+  const now = new Date();
+  const docData = {
+    uid: newUid,
+    cedula,
+    firstName,
+    secondName,
+    firstLastName,
+    secondLastName,
+    displayName,
+    phone,
+    birthDate: '1990-01-01',
+    issueDate: '2010-01-01',
+    contactEmail,
+    email: internalEmail,
+    photoURL: '',
+    role: 'teacher' as const,
+    accountStatus: 'approved' as const,
+    program: 'Docencia',
+    bio: '',
+    assignedCourseIds,
+    allowedPanels,
+  };
+
+  try {
+    await setDoc(doc(db, 'campus_users', newUid), {
+      ...docData,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const createdProfile: CampusUserProfile = {
+      ...docData,
+      createdAt: now,
+      updatedAt: now,
+    };
+    syncUserToSql(createdProfile);
+    return createdProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTeacherAccessAdmin(
+  userId: string,
+  payload: TeacherAccessPayload
+): Promise<void> {
+  const path = `campus_users/${userId}`;
+  const assignedCourseIds = sanitizeAssignedCourseIds(payload.assignedCourseIds);
+  const allowedPanels = sanitizeTeacherPanels(payload.allowedPanels);
+  if (payload.role === 'teacher' && allowedPanels.length === 0) {
+    throw new Error('Selecciona al menos un panel al que tendrá acceso el profesor.');
+  }
+
+  try {
+    await updateDoc(doc(db, 'campus_users', userId), {
+      role: payload.role,
+      accountStatus: 'approved',
+      assignedCourseIds: payload.role === 'teacher' ? assignedCourseIds : [],
+      allowedPanels: payload.role === 'teacher' ? allowedPanels : [],
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function listCampusUsers(): Promise<CampusUserProfile[]> {
@@ -877,61 +1016,6 @@ export async function deleteCourse(courseId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
-}
-
-export async function seedStarterCourses(adminUid: string): Promise<number> {
-  let created = 0;
-  for (const seed of STARTER_COURSES) {
-    const courseRef = doc(db, 'campus_courses', seed.id);
-    const path = `campus_courses/${seed.id}`;
-    try {
-      const existingSnap = await getDoc(courseRef);
-      if (existingSnap.exists()) continue;
-
-      const batch = writeBatch(db);
-      batch.set(courseRef, {
-        title: seed.title,
-        slug: seed.slug,
-        category: seed.category,
-        level: seed.level,
-        duration: seed.duration,
-        instructorName: seed.instructorName,
-        priceLabel: seed.priceLabel,
-        summary: seed.summary,
-        description: seed.description,
-        coverImage: seed.coverImage,
-        lessonCount: seed.lessons.length,
-        isPublished: seed.isPublished,
-        createdBy: adminUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      for (const lesson of seed.lessons) {
-        const lessonRef = doc(db, 'campus_courses', seed.id, 'lessons', lesson.id);
-        batch.set(lessonRef, {
-          courseId: seed.id,
-          order: lesson.order,
-          title: lesson.title,
-          moduleTitle: lesson.moduleTitle,
-          durationMinutes: lesson.durationMinutes,
-          content: lesson.content,
-          videoUrl: lesson.videoUrl,
-          quizQuestion: lesson.quizQuestion,
-          quizOptions: lesson.quizOptions,
-          quizCorrectIndex: lesson.quizCorrectIndex,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      await batch.commit();
-      created += 1;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
-  }
-  return created;
 }
 
 export async function listUserEnrollments(uid: string): Promise<CampusEnrollment[]> {
@@ -1599,6 +1683,58 @@ export async function gradeCoursePanelSubmission(params: {
     return graded;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function createStaffGradedPanelEntry(params: {
+  courseId: string;
+  panelId: string;
+  studentUid: string;
+  studentName: string;
+  studentCedula: string;
+  gradeScore: number;
+  gradeFeedback: string;
+  gradedByName: string;
+}): Promise<CoursePanelEntry> {
+  const entryId = sanitizeId(`grd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`);
+  const path = `campus_courses/${params.courseId}/panel_entries/${entryId}`;
+  const digitsCedula = params.studentCedula.replace(/\D/g, '').slice(0, 15);
+  const safeCedula = digitsCedula.length >= 5 ? digitsCedula : '00000';
+  const safeScore = Math.max(0, Math.min(100, Math.round((Number(params.gradeScore) || 0) * 100) / 100));
+  const safeFeedback = params.gradeFeedback.trim().slice(0, 1500);
+  const safeGrader = params.gradedByName.trim().slice(0, 160) || 'Docente';
+  const gradedAtIso = new Date().toISOString().slice(0, 40);
+
+  const docData = {
+    courseId: params.courseId,
+    panelId: params.panelId,
+    entryType: 'submission' as const,
+    authorUid: params.studentUid,
+    authorName: (params.studentName.trim() || 'Estudiante').slice(0, BLUEPRINT_LIMITS.displayNameMax),
+    authorCedula: safeCedula,
+    authorRole: 'student' as const,
+    content: 'Calificación registrada por el docente.',
+    attachmentUrl: '',
+    gradeScore: safeScore,
+    gradeFeedback: safeFeedback,
+    gradedByName: safeGrader,
+    gradedAtIso,
+  };
+
+  try {
+    await setDoc(doc(db, 'campus_courses', params.courseId, 'panel_entries', entryId), {
+      ...docData,
+      createdAt: serverTimestamp(),
+    });
+    const createdEntry: CoursePanelEntry = {
+      id: entryId,
+      ...docData,
+      createdAt: new Date(),
+    };
+    syncPanelEntryToSql(createdEntry);
+    return createdEntry;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 

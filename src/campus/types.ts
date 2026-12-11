@@ -12,12 +12,67 @@ export type AccountStatus = 'pending' | 'approved' | 'rejected';
 
 export type TeacherSectionId =
   | 'teacher-dashboard'
+  | 'teacher-grading'
   | 'teacher-assignments'
   | 'teacher-students'
+  | 'teacher-teachers'
   | 'teacher-templates'
   | 'teacher-active-courses'
   | 'teacher-audit'
   | 'teacher-sql-status';
+
+export const ASSIGNABLE_TEACHER_PANELS: {
+  id: Exclude<TeacherSectionId, 'teacher-teachers'>;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: 'teacher-dashboard',
+    label: 'Panel docente',
+    description: 'Resumen general e indicadores del campus',
+  },
+  {
+    id: 'teacher-grading',
+    label: 'Calificar',
+    description: 'Revisar secciones vistas, enlaces de trabajos, exámenes y notas',
+  },
+  {
+    id: 'teacher-assignments',
+    label: 'Asignación de curso',
+    description: 'Matricular o retirar estudiantes en los cursos asignados',
+  },
+  {
+    id: 'teacher-students',
+    label: 'Estudiantes',
+    description: 'Consultar perfiles de estudiantes y notas internas docentes',
+  },
+  {
+    id: 'teacher-templates',
+    label: 'Plantillas',
+    description: 'Crear, editar y publicar plantillas de cursos',
+  },
+  {
+    id: 'teacher-active-courses',
+    label: 'Cursos activos',
+    description: 'Administrar fases, actividades y contenido de cursos asignados',
+  },
+  {
+    id: 'teacher-audit',
+    label: 'Auditoría',
+    description: 'Consultar el registro de acciones realizadas en el campus',
+  },
+  {
+    id: 'teacher-sql-status',
+    label: 'Estado SQL',
+    description: 'Monitorear estado y capacidad de la base de datos SQL',
+  },
+];
+
+export const DEFAULT_NEW_TEACHER_PANELS: TeacherSectionId[] = [
+  'teacher-dashboard',
+  'teacher-grading',
+  'teacher-active-courses',
+];
 
 export type CampusSection =
   | 'dashboard'
@@ -114,6 +169,8 @@ export interface CampusUserProfile {
   accountStatus: AccountStatus;
   program: string;
   bio: string;
+  assignedCourseIds?: string[];
+  allowedPanels?: TeacherSectionId[];
   createdAt: Date | null;
   updatedAt: Date | null;
 }

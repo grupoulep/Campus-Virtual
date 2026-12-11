@@ -126,6 +126,8 @@ service cloud.firestore {
           'accountStatus',
           'program',
           'bio',
+          'assignedCourseIds',
+          'allowedPanels',
           'createdAt',
           'updatedAt'
         ])
@@ -148,6 +150,16 @@ service cloud.firestore {
         && data.accountStatus is string && data.accountStatus in ['pending', 'approved', 'rejected']
         && data.program is string && data.program.size() <= 120
         && data.bio is string && data.bio.size() <= 400
+        && (!('assignedCourseIds' in data) || (
+          data.assignedCourseIds is list
+          && data.assignedCourseIds.size() <= 50
+          && (data.assignedCourseIds.size() == 0 || (data.assignedCourseIds[0] is string && data.assignedCourseIds[0].size() <= 128))
+        ))
+        && (!('allowedPanels' in data) || (
+          data.allowedPanels is list
+          && data.allowedPanels.size() <= 15
+          && (data.allowedPanels.size() == 0 || (data.allowedPanels[0] is string && data.allowedPanels[0].size() <= 40))
+        ))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -513,6 +525,8 @@ service cloud.firestore {
             && incoming().email == request.auth.token.email
             && incoming().role == 'student'
             && incoming().accountStatus == 'pending'
+            && !('assignedCourseIds' in incoming())
+            && !('allowedPanels' in incoming())
           ) || (
             isAdmin()
             && request.auth.uid == userId
@@ -763,19 +777,28 @@ service cloud.firestore {
           && isValidId(courseId)
           && isValidId(entryId)
           && isValidPanelEntry(incoming(), courseId)
-          && incoming().authorUid == request.auth.uid
-          && !('gradeScore' in incoming())
-          && !('gradeFeedback' in incoming())
-          && !('gradedByName' in incoming())
-          && !('gradedAtIso' in incoming())
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/campus_courses/$(courseId))
           && (
-            isStaff() || (
-              incoming().authorRole == 'student'
-              && isApprovedCampusUser()
-              && get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
-              && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            (
+              incoming().authorUid == request.auth.uid
+              && !('gradeScore' in incoming())
+              && !('gradeFeedback' in incoming())
+              && !('gradedByName' in incoming())
+              && !('gradedAtIso' in incoming())
+              && (
+                isStaff() || (
+                  incoming().authorRole == 'student'
+                  && isApprovedCampusUser()
+                  && get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
+                  && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+                )
+              )
+            ) || (
+              isStaff()
+              && incoming().entryType == 'submission'
+              && incoming().authorRole == 'student'
+              && exists(/databases/$(database)/documents/campus_enrollments/$(incoming().authorUid + '_' + courseId))
             )
           );
 

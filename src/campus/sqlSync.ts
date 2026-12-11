@@ -154,6 +154,8 @@ export interface SqlSystemStatus {
   latencyMs?: number;
   databaseName?: string;
   serverVersion?: string;
+  maintenanceActive?: boolean;
+  maintenanceThresholdPercent?: number;
   storage?: {
     usedBytes: number;
     limitBytes: number;
@@ -170,6 +172,40 @@ export interface SqlSystemStatus {
   };
   tables?: SqlTableStat[];
   error?: string;
+}
+
+export interface SqlCapacityState {
+  maintenanceActive: boolean;
+  thresholdPercent: number;
+  checkedAtIso: string;
+}
+
+export async function fetchSqlCapacityState(): Promise<SqlCapacityState> {
+  try {
+    const response = await fetch(resolveApiUrl('/api/sql/capacity'), {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!response.ok || !isJsonResponse(response)) {
+      return {
+        maintenanceActive: false,
+        thresholdPercent: 85,
+        checkedAtIso: new Date().toISOString(),
+      };
+    }
+    const payload = (await response.json()) as Partial<SqlCapacityState>;
+    return {
+      maintenanceActive: Boolean(payload.maintenanceActive),
+      thresholdPercent: typeof payload.thresholdPercent === 'number' ? payload.thresholdPercent : 85,
+      checkedAtIso: payload.checkedAtIso || new Date().toISOString(),
+    };
+  } catch {
+    return {
+      maintenanceActive: false,
+      thresholdPercent: 85,
+      checkedAtIso: new Date().toISOString(),
+    };
+  }
 }
 
 export async function fetchSqlSystemStatus(): Promise<SqlSystemStatus> {
@@ -200,4 +236,28 @@ export async function fetchSqlSystemStatus(): Promise<SqlSystemStatus> {
     };
   }
   return payload;
+}
+
+export async function uploadCourseCoverImage(
+  dataUrl: string
+): Promise<{ url?: string; error?: string }> {
+  try {
+    const response = await authFetch('/api/uploads/course-cover', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
+    });
+    if (!isJsonResponse(response)) {
+      return {
+        error:
+          'El servidor de carga no está disponible en este entorno. Usa un enlace HTTPS o una portada institucional.',
+      };
+    }
+    const payload = (await response.json()) as { url?: string; error?: string };
+    if (!response.ok || !payload.url) {
+      return { error: payload.error || 'No se pudo subir la imagen del curso.' };
+    }
+    return { url: payload.url };
+  } catch {
+    return { error: 'Error de conexión al subir la imagen del curso.' };
+  }
 }

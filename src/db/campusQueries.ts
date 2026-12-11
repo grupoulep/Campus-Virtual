@@ -552,6 +552,51 @@ export async function insertSqlAuditLog(input: {
 
 const DEFAULT_SQL_STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB Cloud SQL Developer quota
 const SQL_POOL_MAX_CONNECTIONS = 10;
+export const SQL_MAINTENANCE_THRESHOLD_PERCENT = 85;
+const CAPACITY_CACHE_TTL_MS = 15_000;
+
+function resolveSqlStorageLimitBytes(): number {
+  const envLimitBytes = Number(process.env['SQL_STORAGE_LIMIT_BYTES'] ?? 0);
+  return Number.isFinite(envLimitBytes) && envLimitBytes > 0
+    ? envLimitBytes
+    : DEFAULT_SQL_STORAGE_LIMIT_BYTES;
+}
+
+export interface SqlStorageCapacityResult {
+  usedBytes: number;
+  limitBytes: number;
+  percentUsed: number;
+  maintenanceActive: boolean;
+  thresholdPercent: number;
+  checkedAtIso: string;
+}
+
+let cachedCapacity: { value: SqlStorageCapacityResult; expiresAt: number } | null = null;
+
+export async function getSqlStorageCapacity(forceRefresh = false): Promise<SqlStorageCapacityResult> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCapacity && cachedCapacity.expiresAt > now) {
+    return cachedCapacity.value;
+  }
+  const result = await db.execute(sql`
+    SELECT pg_database_size(current_database())::bigint AS db_size_bytes
+  `);
+  const row = (result.rows[0] ?? {}) as Record<string, unknown>;
+  const usedBytes = Number(row.db_size_bytes ?? 0);
+  const limitBytes = resolveSqlStorageLimitBytes();
+  const percentUsed =
+    limitBytes > 0 ? Math.min(100, Math.round((usedBytes / limitBytes) * 10000) / 100) : 0;
+  const value: SqlStorageCapacityResult = {
+    usedBytes,
+    limitBytes,
+    percentUsed,
+    maintenanceActive: percentUsed >= SQL_MAINTENANCE_THRESHOLD_PERCENT,
+    thresholdPercent: SQL_MAINTENANCE_THRESHOLD_PERCENT,
+    checkedAtIso: new Date().toISOString(),
+  };
+  cachedCapacity = { value, expiresAt: now + CAPACITY_CACHE_TTL_MS };
+  return value;
+}
 
 export interface SqlTableStat {
   tableName: string;
@@ -565,6 +610,8 @@ export interface SqlSystemStatusResult {
   latencyMs: number;
   databaseName: string;
   serverVersion: string;
+  maintenanceActive: boolean;
+  maintenanceThresholdPercent: number;
   storage: {
     usedBytes: number;
     limitBytes: number;
@@ -643,13 +690,23 @@ export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
     const connRow = (connResult.rows[0] ?? {}) as Record<string, unknown>;
 
     const usedBytes = Number(metaRow.db_size_bytes ?? 0);
-    const envLimitBytes = Number(process.env['SQL_STORAGE_LIMIT_BYTES'] ?? 0);
-    const limitBytes =
-      Number.isFinite(envLimitBytes) && envLimitBytes > 0
-        ? envLimitBytes
-        : DEFAULT_SQL_STORAGE_LIMIT_BYTES;
+    const limitBytes = resolveSqlStorageLimitBytes();
     const percentUsed =
       limitBytes > 0 ? Math.min(100, Math.round((usedBytes / limitBytes) * 10000) / 100) : 0;
+    const maintenanceActive = percentUsed >= SQL_MAINTENANCE_THRESHOLD_PERCENT;
+    const checkedAtIso = new Date().toISOString();
+
+    cachedCapacity = {
+      value: {
+        usedBytes,
+        limitBytes,
+        percentUsed,
+        maintenanceActive,
+        thresholdPercent: SQL_MAINTENANCE_THRESHOLD_PERCENT,
+        checkedAtIso,
+      },
+      expiresAt: Date.now() + CAPACITY_CACHE_TTL_MS,
+    };
 
     const sizeMap = new Map<string, number>();
     for (const row of tableSizesResult.rows as Record<string, unknown>[]) {
@@ -669,10 +726,12 @@ export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
 
     return {
       connected: true,
-      checkedAtIso: new Date().toISOString(),
+      checkedAtIso,
       latencyMs,
       databaseName: String(metaRow.db_name ?? process.env['SQL_DB_NAME'] ?? 'postgres'),
       serverVersion: String(metaRow.server_version ?? 'PostgreSQL'),
+      maintenanceActive,
+      maintenanceThresholdPercent: SQL_MAINTENANCE_THRESHOLD_PERCENT,
       storage: {
         usedBytes,
         limitBytes,

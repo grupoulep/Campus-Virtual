@@ -18,17 +18,13 @@ import {
   type CampusUserProfile,
   type TeacherSectionId,
 } from '../../campus/types';
+import { EditorialBanner } from '../CampusVisuals';
 import ExpandableBox from '../ExpandableBox';
 
 interface TeacherDashboardSectionProps {
   courses: CampusCourse[];
   users: CampusUserProfile[];
   enrollments: CampusEnrollment[];
-  isAdmin: boolean;
-  seeding: boolean;
-  seedingStudents: boolean;
-  onSeedStarterCourses: () => Promise<void>;
-  onSeedDemoStudents: () => Promise<void>;
   onNavigateSection: (section: TeacherSectionId) => void;
 }
 
@@ -43,11 +39,6 @@ export default function TeacherDashboardSection({
   courses,
   users,
   enrollments,
-  isAdmin,
-  seeding,
-  seedingStudents,
-  onSeedStarterCourses,
-  onSeedDemoStudents,
   onNavigateSection,
 }: TeacherDashboardSectionProps) {
   const [studentFilter, setStudentFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -129,16 +120,51 @@ export default function TeacherDashboardSection({
   }, [enrollments]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      {/* Redesigned Institutional Teacher Banner */}
+      <EditorialBanner variant="classroom" className="p-6 sm:p-7">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-sky-300 tracking-wide">
+              Fundación ULEP · Gestión académica
+            </p>
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance mt-1">
+              Panel docente y seguimiento académico
+            </h2>
+            <p className="text-sm text-blue-100/85 mt-1.5 max-w-2xl leading-relaxed">
+              Supervisa cursos activos, estudiantes aprobados y asignaciones vigentes desde un solo
+              lugar.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigateSection('teacher-active-courses')}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-blue-950 text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Ver cursos activos
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('teacher-assignments')}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Asignar curso
+            </button>
+          </div>
+        </div>
+      </EditorialBanner>
+
       {/* Top KPI strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border-y border-slate-200 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+      <div className="grid grid-cols-2 lg:grid-cols-4 border-y border-slate-200 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white">
         <button
           type="button"
           onClick={() => onNavigateSection('teacher-active-courses')}
           className="py-4 px-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+            <span className="text-xs font-semibold text-slate-600">
               Cursos activos
             </span>
             <BookOpen className="w-4 h-4 text-sky-600" />
@@ -157,7 +183,7 @@ export default function TeacherDashboardSection({
           className="py-4 px-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+            <span className="text-xs font-semibold text-slate-600">
               Estudiantes activos
             </span>
             <UserCheck className="w-4 h-4 text-emerald-600" />
@@ -174,7 +200,7 @@ export default function TeacherDashboardSection({
           className="py-4 px-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+            <span className="text-xs font-semibold text-slate-600">
               Estudiantes no activos
             </span>
             <UserX className="w-4 h-4 text-amber-600" />
@@ -191,7 +217,7 @@ export default function TeacherDashboardSection({
           className="py-4 px-4 text-left hover:bg-slate-50 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+            <span className="text-xs font-semibold text-slate-600">
               Asignaciones activas
             </span>
             <Layers className="w-4 h-4 text-blue-700" />
@@ -202,37 +228,6 @@ export default function TeacherDashboardSection({
           <p className="text-xs text-slate-500 mt-1">Matrículas en cursos vigentes</p>
         </button>
       </div>
-
-      {/* Admin seed shortcuts when empty in real mode */}
-      {isAdmin && (courses.length === 0 || students.length === 0) && (
-        <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-blue-950 font-medium">
-            Puedes cargar cursos iniciales y estudiantes de ejemplo para comenzar.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {courses.length === 0 && (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => void onSeedStarterCourses()}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {seeding ? 'Cargando cursos...' : 'Cargar cursos iniciales'}
-              </button>
-            )}
-            {students.length === 0 && (
-              <button
-                type="button"
-                disabled={seedingStudents}
-                onClick={() => void onSeedDemoStudents()}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-blue-950 text-blue-950 hover:bg-blue-100 text-xs font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {seedingStudents ? 'Cargando estudiantes...' : 'Cargar estudiantes de prueba'}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Active Courses and Dates */}
       <section className="border-b border-slate-200 pb-2">

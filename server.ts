@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -8,6 +10,7 @@ import {
   deleteSqlPanelEntry,
   deleteSqlStructureNodes,
   getSqlPanelEntryById,
+  getSqlStorageCapacity,
   getSqlSystemStatus,
   getUserByUid,
   gradeSqlPanelEntry,
@@ -18,6 +21,7 @@ import {
   listSqlEnrollments,
   listSqlPanelEntries,
   listSqlStructureNodes,
+  SQL_MAINTENANCE_THRESHOLD_PERCENT,
   upsertCampusUser,
   upsertSqlCourse,
   upsertSqlEnrollment,
@@ -29,6 +33,35 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = 3000;
 const PRIMARY_ADMIN_EMAIL = '902050377@campus.fundacionulep.fun';
+const COURSE_COVER_UPLOAD_DIR = path.resolve(__dirname, 'public', 'assets', 'uploads');
+const MAX_COVER_UPLOAD_BYTES = 2 * 1024 * 1024;
+
+function validateImageMagicBytes(buffer: Buffer, mimeSubtype: 'jpeg' | 'png' | 'webp'): boolean {
+  if (mimeSubtype === 'jpeg') {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeSubtype === 'png') {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (mimeSubtype === 'webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
 
 async function isStaffRequest(req: AuthRequest): Promise<boolean> {
   const email = (req.user?.email ?? '').toLowerCase();
@@ -40,6 +73,30 @@ async function isStaffRequest(req: AuthRequest): Promise<boolean> {
     userRow.accountStatus === 'approved' &&
     (userRow.role === 'admin' || userRow.role === 'teacher')
   );
+}
+
+async function requireWriteCapacity(
+  req: AuthRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  try {
+    const capacity = await getSqlStorageCapacity();
+    if (!capacity.maintenanceActive) {
+      next();
+      return;
+    }
+    if (await isStaffRequest(req)) {
+      next();
+      return;
+    }
+    res.status(503).json({
+      error: 'La plataforma se encuentra en mantenimiento.',
+      code: 'MAINTENANCE_MODE',
+    });
+  } catch {
+    next();
+  }
 }
 
 async function startServer() {
@@ -75,6 +132,50 @@ async function startServer() {
     next();
   });
 
+  app.use(
+    '/assets/uploads',
+    express.static(COURSE_COVER_UPLOAD_DIR, {
+      maxAge: '7d',
+      dotfiles: 'deny',
+      index: false,
+    })
+  );
+
+  app.post('/api/uploads/course-cover', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (!(await isStaffRequest(req))) {
+        res.status(403).json({ error: 'Solo docentes o administradores pueden subir portadas.' });
+        return;
+      }
+      const body = (req.body ?? {}) as { dataUrl?: unknown };
+      const raw = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+      const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+      if (!match) {
+        res.status(400).json({ error: 'Formato no admitido. Usa una imagen JPG, PNG o WebP.' });
+        return;
+      }
+      const subtype = match[1] as 'jpeg' | 'png' | 'webp';
+      const base64Payload = match[2];
+      const buffer = Buffer.from(base64Payload, 'base64');
+      if (buffer.length === 0 || buffer.length > MAX_COVER_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'La imagen supera el límite permitido de 2 MB.' });
+        return;
+      }
+      if (!validateImageMagicBytes(buffer, subtype)) {
+        res.status(400).json({ error: 'El archivo no corresponde a una imagen válida.' });
+        return;
+      }
+      const ext = subtype === 'jpeg' ? 'jpg' : subtype;
+      const fileName = `course-${crypto.randomUUID()}.${ext}`;
+      await fs.mkdir(COURSE_COVER_UPLOAD_DIR, { recursive: true });
+      await fs.writeFile(path.join(COURSE_COVER_UPLOAD_DIR, fileName), buffer);
+      res.json({ url: `/assets/uploads/${fileName}` });
+    } catch (error: unknown) {
+      console.error('Upload course cover error:', error);
+      res.status(500).json({ error: 'No se pudo guardar la imagen del curso.' });
+    }
+  });
+
   app.get('/api/client-meta', (req, res) => {
     const forwarded = req.headers['x-forwarded-for'];
     const rawIp =
@@ -86,6 +187,23 @@ async function startServer() {
     const ipAddress = rawIp.replace(/^::ffff:/, '') || 'Desconocida';
     const userAgent = String(req.headers['user-agent'] || '').slice(0, 240);
     res.json({ ipAddress, userAgent });
+  });
+
+  app.get('/api/sql/capacity', async (_req, res) => {
+    try {
+      const capacity = await getSqlStorageCapacity();
+      res.json({
+        maintenanceActive: capacity.maintenanceActive,
+        thresholdPercent: capacity.thresholdPercent,
+        checkedAtIso: capacity.checkedAtIso,
+      });
+    } catch {
+      res.json({
+        maintenanceActive: false,
+        thresholdPercent: SQL_MAINTENANCE_THRESHOLD_PERCENT,
+        checkedAtIso: new Date().toISOString(),
+      });
+    }
   });
 
   app.get('/api/sql/status', requireAuth, async (req: AuthRequest, res) => {
@@ -110,7 +228,7 @@ async function startServer() {
   });
 
   // Sync authenticated Firebase user into Cloud SQL PostgreSQL (atomic upsert)
-  app.post('/api/sql/users/sync', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/sql/users/sync', requireAuth, requireWriteCapacity, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
       const email = req.user!.email ?? '';
@@ -326,7 +444,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/sql/courses/:courseId/entries', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/sql/courses/:courseId/entries', requireAuth, requireWriteCapacity, async (req: AuthRequest, res) => {
     try {
       const courseId = String(req.params.courseId ?? '').trim();
       const b = (req.body ?? {}) as Record<string, unknown>;
@@ -404,7 +522,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/sql/courses/:courseId/entries/:entryId', requireAuth, async (req: AuthRequest, res) => {
+  app.delete('/api/sql/courses/:courseId/entries/:entryId', requireAuth, requireWriteCapacity, async (req: AuthRequest, res) => {
     try {
       const courseId = String(req.params.courseId ?? '').trim();
       const entryId = String(req.params.entryId ?? '').trim();
@@ -450,7 +568,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/sql/enrollments', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/sql/enrollments', requireAuth, requireWriteCapacity, async (req: AuthRequest, res) => {
     try {
       const b = (req.body ?? {}) as Record<string, unknown>;
       const id = String(b.id ?? '').trim().slice(0, 128);

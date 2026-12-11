@@ -32,18 +32,6 @@ jobs:
         id: pages
         uses: actions/configure-pages@v5
 
-      - name: Resolve Vite base path
-        id: base_path
-        shell: bash
-        run: |
-          RAW_BASE="${{ steps.pages.outputs.base_path }}"
-          if [ -z "$RAW_BASE" ] || [ "$RAW_BASE" = "/" ]; then
-            echo "value=/" >> "$GITHUB_OUTPUT"
-          else
-            CLEAN="${RAW_BASE%/}/"
-            echo "value=${CLEAN}" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then
@@ -57,9 +45,24 @@ jobs:
 
       - name: Build production site for GitHub Pages
         env:
-          VITE_BASE_PATH: ${{ steps.base_path.outputs.value }}
+          VITE_BASE_PATH: './'
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
         run: npm run build:gh-pages
+
+      - name: Configure custom domain CNAME if set in GitHub Pages
+        shell: bash
+        run: |
+          ORIGIN="${{ steps.pages.outputs.origin }}"
+          HOST="${ORIGIN#https://}"
+          HOST="${HOST#http://}"
+          HOST="${HOST%%/*}"
+          if [ -n "$HOST" ] && [[ "$HOST" != *.github.io ]]; then
+            printf '%s\n' "$HOST" > dist/CNAME
+            echo "CNAME configurado para dominio personalizado: $HOST"
+          else
+            rm -f dist/CNAME
+            echo "Despliegue estándar en github.io (sin CNAME personalizado)"
+          fi
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

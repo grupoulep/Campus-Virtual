@@ -33,7 +33,6 @@ interface TeacherTemplatesSectionProps {
   templates: CampusCourse[];
   actorProfile: CampusUserProfile;
   defaultInstructorName: string;
-  isTestMode: boolean;
   busy: boolean;
   loadLessons: (courseId: string) => Promise<CampusLesson[]>;
   onCreateTemplate: (payload: CourseFormPayload, firstLesson?: LessonFormPayload) => Promise<void>;
@@ -75,7 +74,6 @@ export default function TeacherTemplatesSection({
   templates,
   actorProfile,
   defaultInstructorName,
-  isTestMode,
   busy,
   loadLessons,
   onCreateTemplate,
@@ -195,7 +193,6 @@ export default function TeacherTemplatesSection({
         course={enteredTemplate}
         profile={actorProfile}
         canEdit={true}
-        isTestMode={isTestMode}
         onBack={() => setEnteredTemplateId(null)}
         onCourseUpdated={async (course, payload) => {
           await onUpdateTemplate(course, { ...payload, isPublished: false });

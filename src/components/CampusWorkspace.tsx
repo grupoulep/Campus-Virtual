@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   BookPlus,
+  ClipboardCheck,
   Database,
   FileText,
   Layers,
@@ -14,7 +16,9 @@ import {
   ShieldCheck,
   User,
   UserCheck,
+  UserPlus,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useCampusAuth } from '../campus/CampusAuthContext';
@@ -22,14 +26,8 @@ import {
   listCampusUsers,
   listCourses,
   listUserEnrollments,
-  seedDemoStudents,
-  seedStarterCourses,
 } from '../campus/firestoreCampus';
-import {
-  listTestCourses,
-  listTestUserEnrollments,
-  listTestUsers,
-} from '../campus/testMode';
+import { fetchSqlSystemStatus } from '../campus/sqlSync';
 import type {
   CampusCourse,
   CampusEnrollment,
@@ -50,8 +48,10 @@ import TeacherPanelContainer from './TeacherPanelContainer';
 
 const TEACHER_SECTIONS: TeacherSectionId[] = [
   'teacher-dashboard',
+  'teacher-grading',
   'teacher-assignments',
   'teacher-students',
+  'teacher-teachers',
   'teacher-templates',
   'teacher-active-courses',
   'teacher-audit',
@@ -62,15 +62,16 @@ function isTeacherSection(section: CampusSection): section is TeacherSectionId {
   return (TEACHER_SECTIONS as string[]).includes(section);
 }
 
-export default function CampusWorkspace() {
+export default function CampusWorkspace({
+  sqlMaintenanceActive = false,
+}: {
+  sqlMaintenanceActive?: boolean;
+}) {
   const {
     firebaseUser,
     profile,
     isAdmin,
     isTeacher,
-    isTestMode,
-    testModeRole,
-    enterTestMode,
     logout,
     refreshProfile,
   } = useCampusAuth();
@@ -86,8 +87,6 @@ export default function CampusWorkspace() {
   const [adminUsers, setAdminUsers] = useState<CampusUserProfile[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [loadingAdminUsers, setLoadingAdminUsers] = useState(false);
-  const [seeding, setSeeding] = useState(false);
-  const [seedingStudents, setSeedingStudents] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
     try {
@@ -96,6 +95,8 @@ export default function CampusWorkspace() {
       return true;
     }
   });
+  const [staffSqlPercent, setStaffSqlPercent] = useState<number | null>(null);
+  const [staffSqlMaintenance, setStaffSqlMaintenance] = useState(false);
 
   const toggleDesktopSidebar = () => {
     setDesktopSidebarOpen((prev) => {
@@ -110,10 +111,6 @@ export default function CampusWorkspace() {
   };
 
   const loadAdminUsers = useCallback(async () => {
-    if (isTestMode) {
-      setAdminUsers(listTestUsers());
-      return;
-    }
     if (!isStaff) return;
     setLoadingAdminUsers(true);
     try {
@@ -122,23 +119,9 @@ export default function CampusWorkspace() {
     } finally {
       setLoadingAdminUsers(false);
     }
-  }, [isStaff, isTestMode]);
+  }, [isStaff]);
 
   const loadCampusData = useCallback(async () => {
-    if (isTestMode && profile) {
-      setLoadingData(true);
-      try {
-        setCourses(listTestCourses(isStaff));
-        setEnrollments(listTestUserEnrollments(profile.uid));
-        if (isStaff) {
-          setAdminUsers(listTestUsers());
-        }
-      } finally {
-        setLoadingData(false);
-      }
-      return;
-    }
-
     if (!firebaseUser) return;
     setLoadingData(true);
     try {
@@ -155,40 +138,32 @@ export default function CampusWorkspace() {
     } finally {
       setLoadingData(false);
     }
-  }, [firebaseUser, isStaff, isTestMode, profile]);
+  }, [firebaseUser, isStaff]);
 
   useEffect(() => {
     void loadCampusData();
   }, [loadCampusData]);
 
   useEffect(() => {
-    if (isTestMode) {
-      setSection(testModeRole === 'teacher' ? 'teacher-dashboard' : 'dashboard');
-      setSelectedCourseId(null);
+    if (!isStaff || !firebaseUser) {
+      setStaffSqlPercent(null);
+      setStaffSqlMaintenance(false);
+      return;
     }
-  }, [isTestMode, testModeRole]);
-
-  const handleSeedStarterCourses = async () => {
-    if (!firebaseUser || !isAdmin || seeding) return;
-    setSeeding(true);
-    try {
-      await seedStarterCourses(firebaseUser.uid);
-      await loadCampusData();
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const handleSeedDemoStudents = async () => {
-    if (!isAdmin || seedingStudents) return;
-    setSeedingStudents(true);
-    try {
-      await seedDemoStudents();
-      await loadAdminUsers();
-    } finally {
-      setSeedingStudents(false);
-    }
-  };
+    let active = true;
+    const checkStaffSql = async () => {
+      const status = await fetchSqlSystemStatus();
+      if (!active || !status?.connected) return;
+      setStaffSqlPercent(status.storage?.percentUsed ?? null);
+      setStaffSqlMaintenance(
+        Boolean(status.maintenanceActive) || (status.storage?.percentUsed ?? 0) >= 85
+      );
+    };
+    void checkStaffSql();
+    return () => {
+      active = false;
+    };
+  }, [isStaff, firebaseUser, sqlMaintenanceActive]);
 
   const selectedCourse = useMemo(
     () => courses.find((c) => c.id === selectedCourseId) ?? null,
@@ -205,18 +180,54 @@ export default function CampusWorkspace() {
     [adminUsers]
   );
 
+  const allowedTeacherPanels = useMemo<TeacherSectionId[]>(() => {
+    if (isAdmin) {
+      return TEACHER_SECTIONS;
+    }
+    if (isTeacher && profile) {
+      if (Array.isArray(profile.allowedPanels) && profile.allowedPanels.length > 0) {
+        return profile.allowedPanels.filter(
+          (id): id is TeacherSectionId => id !== 'teacher-teachers' && TEACHER_SECTIONS.includes(id)
+        );
+      }
+      return TEACHER_SECTIONS.filter((id) => id !== 'teacher-teachers');
+    }
+    return [];
+  }, [isAdmin, isTeacher, profile]);
+
+  const scopedStaffCourses = useMemo(() => {
+    if (
+      !isAdmin &&
+      isTeacher &&
+      profile &&
+      Array.isArray(profile.assignedCourseIds)
+    ) {
+      const assignedSet = new Set(profile.assignedCourseIds);
+      const canSeeTemplates = allowedTeacherPanels.includes('teacher-templates');
+      return courses.filter((c) =>
+        c.isPublished ? assignedSet.has(c.id) : canSeeTemplates
+      );
+    }
+    return courses;
+  }, [allowedTeacherPanels, courses, isAdmin, isTeacher, profile]);
+
   const activeCoursesCount = useMemo(
-    () => courses.filter((c) => c.isPublished).length,
-    [courses]
+    () => scopedStaffCourses.filter((c) => c.isPublished).length,
+    [scopedStaffCourses]
   );
 
   const templatesCount = useMemo(
-    () => courses.filter((c) => !c.isPublished).length,
-    [courses]
+    () => scopedStaffCourses.filter((c) => !c.isPublished).length,
+    [scopedStaffCourses]
   );
 
   const studentsCount = useMemo(
     () => adminUsers.filter((u) => u.role === 'student').length,
+    [adminUsers]
+  );
+
+  const teachersCount = useMemo(
+    () => adminUsers.filter((u) => u.role === 'teacher').length,
     [adminUsers]
   );
 
@@ -240,7 +251,23 @@ export default function CampusWorkspace() {
     closeSidebar();
   };
 
+  const defaultAllowedTeacherSection: TeacherSectionId =
+    allowedTeacherPanels[0] ?? 'teacher-dashboard';
+
+  const activeTeacherSection: TeacherSectionId =
+    isTeacherSection(section) && allowedTeacherPanels.includes(section)
+      ? section
+      : defaultAllowedTeacherSection;
+
+  const effectiveDisplaySection: CampusSection =
+    isStaff && (isTeacherSection(section) || section === 'admin' || section === 'dashboard' || section === 'catalog')
+      ? activeTeacherSection
+      : section;
+
   const navigateTo = (next: CampusSection) => {
+    if (isStaff && isTeacherSection(next) && !allowedTeacherPanels.includes(next)) {
+      return;
+    }
     setSection(next);
     if (next !== 'course-detail') {
       setSelectedCourseId(null);
@@ -248,9 +275,95 @@ export default function CampusWorkspace() {
     closeSidebar();
   };
 
-  if ((!firebaseUser && !isTestMode) || !profile) {
+  if (!firebaseUser || !profile) {
     return null;
   }
+
+  if (!isStaff && sqlMaintenanceActive) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-12">
+        <div className="w-full max-w-xl bg-white rounded-2xl border border-amber-200 p-7 sm:p-10 space-y-6 shadow-sm">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Wrench className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-amber-700">
+                Campus Virtual · Aviso del sistema
+              </p>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-blue-950 tracking-tight mt-0.5">
+                La plataforma se encuentra en mantenimiento
+              </h1>
+              <p className="text-sm text-slate-600 mt-2 leading-relaxed">
+                En este momento estamos realizando labores de mantenimiento en el Campus Virtual.
+                El acceso y los cambios para estudiantes están temporalmente suspendidos; por
+                favor, intenta nuevamente más tarde.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Cerrar sesión</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const showStaffCapacityAlert =
+    isStaff &&
+    (sqlMaintenanceActive ||
+      staffSqlMaintenance ||
+      (staffSqlPercent !== null && staffSqlPercent >= 85));
+
+  const allStaffNavItems: {
+    id: CampusSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number;
+    highlightCount?: boolean;
+  }[] = [
+    { id: 'teacher-dashboard', label: 'Panel docente', icon: LayoutDashboard },
+    { id: 'teacher-grading', label: 'Calificar', icon: ClipboardCheck },
+    { id: 'teacher-assignments', label: 'Asignación de curso', icon: BookPlus },
+    { id: 'teacher-students', label: 'Estudiantes', icon: Users, count: studentsCount },
+    ...(isAdmin
+      ? [
+          {
+            id: 'teacher-teachers' as CampusSection,
+            label: 'Agregar profesores',
+            icon: UserPlus,
+            count: teachersCount,
+          },
+        ]
+      : []),
+    { id: 'teacher-templates', label: 'Plantillas', icon: FileText, count: templatesCount },
+    {
+      id: 'teacher-active-courses',
+      label: 'Cursos activos',
+      icon: Layers,
+      count: activeCoursesCount,
+    },
+    { id: 'teacher-audit', label: 'Auditoría', icon: ShieldCheck },
+    { id: 'teacher-sql-status', label: 'Estado SQL', icon: Database },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin-approvals' as CampusSection,
+            label: 'Solicitudes de registro',
+            icon: UserCheck,
+            count: pendingApprovalsCount,
+            highlightCount: pendingApprovalsCount > 0,
+          },
+        ]
+      : []),
+  ];
 
   const navItems: {
     id: CampusSection;
@@ -259,31 +372,10 @@ export default function CampusWorkspace() {
     count?: number;
     highlightCount?: boolean;
   }[] = isStaff
-    ? [
-        { id: 'teacher-dashboard', label: 'Panel docente', icon: LayoutDashboard },
-        { id: 'teacher-assignments', label: 'Asignación de curso', icon: BookPlus },
-        { id: 'teacher-students', label: 'Estudiantes', icon: Users, count: studentsCount },
-        { id: 'teacher-templates', label: 'Plantillas', icon: FileText, count: templatesCount },
-        {
-          id: 'teacher-active-courses',
-          label: 'Cursos activos',
-          icon: Layers,
-          count: activeCoursesCount,
-        },
-        { id: 'teacher-audit', label: 'Auditoría', icon: ShieldCheck },
-        { id: 'teacher-sql-status', label: 'Estado SQL', icon: Database },
-        ...(isAdmin
-          ? [
-              {
-                id: 'admin-approvals' as CampusSection,
-                label: 'Solicitudes de registro',
-                icon: UserCheck,
-                count: pendingApprovalsCount,
-                highlightCount: pendingApprovalsCount > 0,
-              },
-            ]
-          : []),
-      ]
+    ? allStaffNavItems.filter((item) => {
+        if (item.id === 'admin-approvals') return isAdmin;
+        return isTeacherSection(item.id) && allowedTeacherPanels.includes(item.id);
+      })
     : [
         { id: 'dashboard', label: 'Panel principal', icon: LayoutDashboard },
         { id: 'catalog', label: 'Curso', icon: BookOpen, count: enrollments.length },
@@ -299,8 +391,10 @@ export default function CampusWorkspace() {
     'admin-approvals': 'Solicitudes de registro',
     admin: 'Panel docente',
     'teacher-dashboard': 'Panel docente',
+    'teacher-grading': 'Calificar',
     'teacher-assignments': 'Asignación de curso',
     'teacher-students': 'Estudiantes',
+    'teacher-teachers': 'Agregar profesores',
     'teacher-templates': 'Plantillas',
     'teacher-active-courses': 'Cursos activos',
     'teacher-audit': 'Auditoría',
@@ -312,7 +406,7 @@ export default function CampusWorkspace() {
       <div className="px-5 py-5 border-b border-blue-900 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => navigateTo(isStaff ? 'teacher-dashboard' : 'dashboard')}
+          onClick={() => navigateTo(isStaff ? defaultAllowedTeacherSection : 'dashboard')}
           className="flex items-center gap-2.5 text-left cursor-pointer"
         >
           <img
@@ -346,9 +440,9 @@ export default function CampusWorkspace() {
       <nav aria-label="Navegación del Campus Virtual" className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {navItems.map(({ id, label, icon: Icon, count, highlightCount }) => {
           const isActive =
-            section === id ||
-            (section === 'course-detail' && id === 'catalog') ||
-            (section === 'admin' && id === 'teacher-dashboard');
+            effectiveDisplaySection === id ||
+            (effectiveDisplaySection === 'course-detail' && id === 'catalog') ||
+            (effectiveDisplaySection === 'admin' && id === 'teacher-dashboard');
           return (
             <button
               key={id}
@@ -391,15 +485,11 @@ export default function CampusWorkspace() {
           className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-blue-900/80 hover:bg-blue-800 text-xs font-semibold text-blue-100 flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5 text-sky-300" />
-          <span>{isTestMode ? 'Salir de modo prueba' : 'Cerrar sesión'}</span>
+          <span>Cerrar sesión</span>
         </button>
       </div>
     </div>
   );
-
-  const activeTeacherSection: TeacherSectionId = isTeacherSection(section)
-    ? section
-    : 'teacher-dashboard';
 
   return (
     <div className="min-h-screen bg-white flex">
@@ -456,10 +546,10 @@ export default function CampusWorkspace() {
                 </>
               )}
             </button>
-            {section !== 'catalog' &&
-              section !== 'my-courses' &&
-              section !== 'course-detail' &&
-              section !== 'teacher-active-courses' && (
+            {effectiveDisplaySection !== 'catalog' &&
+              effectiveDisplaySection !== 'my-courses' &&
+              effectiveDisplaySection !== 'course-detail' &&
+              effectiveDisplaySection !== 'teacher-active-courses' && (
                 <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
                   <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
                     Campus Virtual
@@ -468,26 +558,13 @@ export default function CampusWorkspace() {
                     /
                   </span>
                   <span className="font-bold text-blue-950 truncate">
-                    {sectionTitleMap[section]}
+                    {sectionTitleMap[effectiveDisplaySection]}
                   </span>
                 </div>
               )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {isTestMode && (
-              <button
-                type="button"
-                onClick={() =>
-                  enterTestMode(testModeRole === 'teacher' ? 'student' : 'teacher')
-                }
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-blue-950 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {testModeRole === 'teacher'
-                  ? 'Probar como Estudiante'
-                  : 'Probar como Profesor'}
-              </button>
-            )}
             {isAdmin && section !== 'admin-approvals' && pendingApprovalsCount > 0 && (
               <button
                 type="button"
@@ -497,20 +574,26 @@ export default function CampusWorkspace() {
                 Solicitudes ({pendingApprovalsCount})
               </button>
             )}
-            {section !== 'catalog' &&
-              section !== 'my-courses' &&
-              section !== 'course-detail' &&
-              section !== 'teacher-active-courses' &&
+            {effectiveDisplaySection !== 'catalog' &&
+              effectiveDisplaySection !== 'my-courses' &&
+              effectiveDisplaySection !== 'course-detail' &&
+              effectiveDisplaySection !== 'teacher-active-courses' &&
               (isStaff ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigateTo(section === 'teacher-audit' ? 'teacher-dashboard' : 'teacher-audit')
-                  }
-                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {section === 'teacher-audit' ? 'Panel docente' : 'Ver auditoría'}
-                </button>
+                allowedTeacherPanels.includes('teacher-audit') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigateTo(
+                        activeTeacherSection === 'teacher-audit'
+                          ? defaultAllowedTeacherSection
+                          : 'teacher-audit'
+                      )
+                    }
+                    className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {activeTeacherSection === 'teacher-audit' ? 'Volver al inicio' : 'Ver auditoría'}
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
@@ -529,6 +612,44 @@ export default function CampusWorkspace() {
             desktopSidebarOpen ? 'max-w-6xl' : 'max-w-7xl'
           }`}
         >
+          {showStaffCapacityAlert && (
+            <div
+              role="alert"
+              className="mb-6 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3.5 sm:px-5 sm:py-4 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-red-950">
+                    Alerta de capacidad SQL (
+                    {staffSqlPercent !== null
+                      ? `${staffSqlPercent.toFixed(1)}% utilizado`
+                      : '85% o más utilizado'}
+                    )
+                  </p>
+                  <p className="text-xs text-red-900/85 mt-0.5 leading-relaxed">
+                    El almacenamiento de Cloud SQL alcanzó el umbral crítico del 85%. Tu acceso
+                    como docente/administrador sigue funcionando con normalidad; revisa el consumo
+                    de almacenamiento para ampliar capacidad o depurar registros.
+                  </p>
+                </div>
+              </div>
+              {activeTeacherSection !== 'teacher-sql-status' &&
+                allowedTeacherPanels.includes('teacher-sql-status') && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('teacher-sql-status')}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Revisar Estado SQL</span>
+                  </button>
+                )}
+            </div>
+          )}
+
           {loadingData ? (
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
               <Loader2 className="w-6 h-6 animate-spin text-sky-600" />
@@ -541,7 +662,6 @@ export default function CampusWorkspace() {
                   profile={profile}
                   courses={courses}
                   enrollments={enrollments}
-                  isTestMode={isTestMode}
                 />
               )}
 
@@ -561,7 +681,6 @@ export default function CampusWorkspace() {
                   profile={profile}
                   enrollment={selectedEnrollment}
                   canEdit={false}
-                  isTestMode={isTestMode}
                   onBack={() => navigateTo('catalog')}
                   onEnrollmentUpdated={(updated) => {
                     setEnrollments((prev) =>
@@ -574,7 +693,6 @@ export default function CampusWorkspace() {
               {section === 'profile' && (
                 <CampusProfileView
                   profile={profile}
-                  testModeRole={testModeRole}
                   onProfileUpdated={refreshProfile}
                 />
               )}
@@ -583,8 +701,6 @@ export default function CampusWorkspace() {
                 <CampusAdminApprovalsView
                   users={adminUsers}
                   loading={loadingAdminUsers}
-                  seedingStudents={seedingStudents}
-                  onSeedDemoStudents={handleSeedDemoStudents}
                   onUsersChanged={loadAdminUsers}
                 />
               )}
@@ -593,17 +709,16 @@ export default function CampusWorkspace() {
                 <TeacherPanelContainer
                   activeSection={activeTeacherSection}
                   actorProfile={profile}
-                  ownerUid={firebaseUser?.uid ?? profile.uid}
-                  courses={courses}
+                  ownerUid={firebaseUser.uid}
+                  courses={scopedStaffCourses}
                   users={adminUsers}
                   isAdmin={isAdmin}
-                  isTestMode={isTestMode}
-                  seeding={seeding}
-                  seedingStudents={seedingStudents}
-                  onSeedStarterCourses={handleSeedStarterCourses}
-                  onSeedDemoStudents={handleSeedDemoStudents}
                   onDataChanged={loadCampusData}
-                  onNavigateSection={(next) => navigateTo(next)}
+                  onNavigateSection={(next) => {
+                    if (allowedTeacherPanels.includes(next)) {
+                      navigateTo(next);
+                    }
+                  }}
                 />
               )}
             </>

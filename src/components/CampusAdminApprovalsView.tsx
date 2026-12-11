@@ -6,7 +6,6 @@ import {
   Search,
   Trash2,
   UserCheck,
-  UserPlus,
   Users,
   X,
   XCircle,
@@ -21,8 +20,6 @@ import ExpandableBox from './ExpandableBox';
 interface CampusAdminApprovalsViewProps {
   users: CampusUserProfile[];
   loading: boolean;
-  seedingStudents: boolean;
-  onSeedDemoStudents: () => Promise<void>;
   onUsersChanged: () => Promise<void>;
 }
 
@@ -31,8 +28,6 @@ type StatusFilter = 'pending' | 'approved' | 'rejected' | 'all';
 export default function CampusAdminApprovalsView({
   users,
   loading,
-  seedingStudents,
-  onSeedDemoStudents,
   onUsersChanged,
 }: CampusAdminApprovalsViewProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('pending');
@@ -117,26 +112,14 @@ export default function CampusAdminApprovalsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-extrabold text-blue-950 tracking-tight">
-            Solicitudes de registro estudiantil
-          </h2>
-          <p className="text-sm text-slate-600 mt-1">
-            Revisa los datos personales de cada aspirante y aprueba o rechaza su acceso al Campus
-            Virtual.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={seedingStudents}
-          onClick={() => void onSeedDemoStudents()}
-          className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-blue-950 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap self-start sm:self-auto"
-        >
-          <UserPlus className="w-4 h-4 text-sky-600" />
-          <span>{seedingStudents ? 'Cargando...' : 'Cargar estudiantes de prueba'}</span>
-        </button>
+      <div>
+        <h2 className="text-2xl font-extrabold text-blue-950 tracking-tight">
+          Solicitudes de registro estudiantil
+        </h2>
+        <p className="text-sm text-slate-600 mt-1">
+          Revisa los datos personales de cada aspirante y aprueba o rechaza su acceso al Campus
+          Virtual.
+        </p>
       </div>
 
       {/* KPI Strip */}
@@ -232,19 +215,7 @@ export default function CampusAdminApprovalsView({
           </p>
           <p className="text-xs text-slate-600 max-w-md mx-auto">
             Cuando un estudiante se registre desde el inicio aparecerá aquí para tu aprobación.
-            También puedes cargar estudiantes de prueba para evaluar el flujo completo.
           </p>
-          {counts.all === 0 && (
-            <button
-              type="button"
-              disabled={seedingStudents}
-              onClick={() => void onSeedDemoStudents()}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4 text-sky-300" />
-              <span>Cargar estudiantes de prueba</span>
-            </button>
-          )}
         </div>
       ) : (
         <ExpandableBox
@@ -279,9 +250,6 @@ export default function CampusAdminApprovalsView({
                       C.C. <span className="font-mono tabular-nums font-semibold text-blue-950">{student.cedula}</span>{' '}
                       ·{' '}
                       <span className={`font-semibold ${statusColor}`}>{statusLabel}</span>
-                      {student.uid.startsWith('demo-student-') && (
-                        <> · <span className="text-slate-500">Estudiante de prueba</span></>
-                      )}
                     </p>
                     <h3 className="text-base font-bold text-blue-950 mt-0.5">
                       {student.displayName}

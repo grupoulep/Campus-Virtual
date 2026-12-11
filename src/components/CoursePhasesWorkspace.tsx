@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildDefaultCourseStructure } from '../campus/defaultStructure';
+import { EditorialBanner } from './CampusVisuals';
 import { reportPlatformError } from '../campus/errorTracker';
 import {
   createCoursePanelEntry,
@@ -55,18 +56,6 @@ import {
   type CourseFormPayload,
   type StructureNodePayload,
 } from '../campus/firestoreCampus';
-import {
-  createTestCoursePanelEntry,
-  createTestCourseStructureNode,
-  deleteTestCoursePanelEntry,
-  deleteTestCourseStructureNodes,
-  gradeTestCoursePanelSubmission,
-  listTestCoursePanelEntries,
-  listTestCourseStructureNodes,
-  syncTestEnrollmentReadBlocks,
-  updateTestCoursePanelEntry,
-  updateTestCourseStructureNode,
-} from '../campus/testMode';
 import {
   CAMPUS_COVER_OPTIONS,
   COURSE_CATEGORIES,
@@ -99,7 +88,6 @@ interface CoursePhasesWorkspaceProps {
   profile: CampusUserProfile;
   enrollment?: CampusEnrollment | null;
   canEdit: boolean;
-  isTestMode: boolean;
   onBack: () => void;
   onEnrollmentUpdated?: (enrollment: CampusEnrollment) => void;
   onCourseUpdated?: (course: CampusCourse, payload: CourseFormPayload) => Promise<void>;
@@ -356,7 +344,6 @@ export default function CoursePhasesWorkspace({
   profile,
   enrollment = null,
   canEdit,
-  isTestMode,
   onBack,
   onEnrollmentUpdated,
   onCourseUpdated,
@@ -376,6 +363,9 @@ export default function CoursePhasesWorkspace({
   const [selectedPhaseId, setSelectedPhaseId] = useState<string | null>(null);
   const [selectedActivityId, setSelectedActivityId] = useState<string | null>(null);
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  const [navSlideDir, setNavSlideDir] = useState<'forward' | 'backward'>('forward');
+  const [panelSlideDir, setPanelSlideDir] = useState<'forward' | 'backward'>('forward');
+  const [hasNavigated, setHasNavigated] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const panelStripRef = useRef<HTMLDivElement | null>(null);
 
@@ -542,26 +532,20 @@ export default function CoursePhasesWorkspace({
     setLoading(true);
     setFeedback(null);
     try {
-      if (isTestMode) {
-        synthesizedRef.current = false;
-        setNodes(listTestCourseStructureNodes(course.id));
-        setEntries(listTestCoursePanelEntries(course.id, profile.uid, canEdit));
+      const [loadedNodes, loadedEntries] = await Promise.all([
+        listCourseStructureNodes(course.id),
+        listCoursePanelEntries(course.id, profile.uid, canEdit),
+      ]);
+      if (loadedNodes.length === 0) {
+        const fallbackLessons = await listCourseLessons(course.id);
+        const defaults = buildDefaultCourseStructure(course, fallbackLessons);
+        synthesizedRef.current = true;
+        setNodes(defaults);
       } else {
-        const [loadedNodes, loadedEntries] = await Promise.all([
-          listCourseStructureNodes(course.id),
-          listCoursePanelEntries(course.id, profile.uid, canEdit),
-        ]);
-        if (loadedNodes.length === 0) {
-          const fallbackLessons = await listCourseLessons(course.id);
-          const defaults = buildDefaultCourseStructure(course, fallbackLessons);
-          synthesizedRef.current = true;
-          setNodes(defaults);
-        } else {
-          synthesizedRef.current = false;
-          setNodes(loadedNodes);
-        }
-        setEntries(loadedEntries);
+        synthesizedRef.current = false;
+        setNodes(loadedNodes);
       }
+      setEntries(loadedEntries);
     } catch (error) {
       const msg =
         error instanceof Error
@@ -571,16 +555,28 @@ export default function CoursePhasesWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [canEdit, course, hasAccess, isTestMode, profile.uid]);
+  }, [canEdit, course, hasAccess, profile.uid]);
 
   useEffect(() => {
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
 
+  const [activityReadNoticeOpen, setActivityReadNoticeOpen] = useState(false);
+
+  // Show reminder notice on screen whenever a student opens an activity
+  useEffect(() => {
+    if (selectedActivityId && !canEdit) {
+      setActivityReadNoticeOpen(true);
+    } else {
+      setActivityReadNoticeOpen(false);
+    }
+  }, [selectedActivityId, canEdit]);
+
   // Reset sub-level navigation when switching courses
   useEffect(() => {
     setSelectedPhaseId(null);
     setSelectedActivityId(null);
+    setActivityReadNoticeOpen(false);
     setSearchQuery('');
     setEditMode(false);
     setShowAddPhase(false);
@@ -593,11 +589,11 @@ export default function CoursePhasesWorkspace({
 
   // Ensures synthesized default structure is saved to Firestore before the first teacher write
   const ensureStructurePersisted = useCallback(async () => {
-    if (!isTestMode && synthesizedRef.current) {
+    if (synthesizedRef.current) {
       await seedCourseStructureNodes(course.id, nodes);
       synthesizedRef.current = false;
     }
-  }, [course.id, isTestMode, nodes]);
+  }, [course.id, nodes]);
 
   const phases = useMemo(
     () =>
@@ -718,25 +714,6 @@ export default function CoursePhasesWorkspace({
     [isActivityRead, nodes]
   );
 
-  const courseWorksProgress = useMemo(() => {
-    const totalBlocks = allPanels.length > 0 ? allPanels.length : Math.max(phases.length, 1);
-    const completedBlocks =
-      allPanels.length > 0
-        ? allPanels.filter((p) => isPanelRead(p.id)).length
-        : phases.filter((ph) => isPhaseRead(ph.id)).length;
-    const progressPercent =
-      totalBlocks > 0 ? Math.min(100, Math.round((completedBlocks / totalBlocks) * 100)) : 0;
-    const submissionsCount = entries.filter(
-      (e) => (canEdit || e.authorUid === profile.uid) && e.entryType === 'submission'
-    ).length;
-    return {
-      totalBlocks,
-      completedBlocks,
-      progressPercent,
-      submissionsCount,
-    };
-  }, [allPanels, canEdit, entries, isPanelRead, isPhaseRead, phases, profile.uid]);
-
   const persistAndSyncReadNodes = useCallback(
     async (nextIds: string[], overrideEntries?: CoursePanelEntry[]) => {
       const uniqueIds = Array.from(new Set(nextIds.filter(Boolean)));
@@ -762,17 +739,11 @@ export default function CoursePhasesWorkspace({
         totalBlocks > 0 ? Math.min(100, Math.round((completedBlocks / totalBlocks) * 100)) : 0;
 
       try {
-        const updatedEnrollment = isTestMode
-          ? syncTestEnrollmentReadBlocks({
-              enrollment,
-              completedIds: completedPanelIds,
-              progressPercent: nextPercent,
-            })
-          : await syncEnrollmentReadBlocks({
-              enrollment,
-              completedIds: completedPanelIds,
-              progressPercent: nextPercent,
-            });
+        const updatedEnrollment = await syncEnrollmentReadBlocks({
+          enrollment,
+          completedIds: completedPanelIds,
+          progressPercent: nextPercent,
+        });
         onEnrollmentUpdated?.(updatedEnrollment);
       } catch {
         // Local state already updated
@@ -783,7 +754,6 @@ export default function CoursePhasesWorkspace({
       checkIsPanelCompleted,
       enrollment,
       entries,
-      isTestMode,
       onEnrollmentUpdated,
       phases,
       readStorageKey,
@@ -897,6 +867,12 @@ export default function CoursePhasesWorkspace({
   };
 
   const selectPanelItem = (panelId: string) => {
+    const targetIdx = filteredPanels.findIndex((p) => p.id === panelId);
+    if (targetIdx >= 0 && activePanelIndex >= 0 && targetIdx !== activePanelIndex) {
+      setPanelSlideDir(targetIdx > activePanelIndex ? 'forward' : 'backward');
+    } else {
+      setPanelSlideDir('forward');
+    }
     setSelectedPanelId(panelId);
     setEditingNodeId(null);
     setConfirmDeleteNodeId(null);
@@ -906,23 +882,86 @@ export default function CoursePhasesWorkspace({
     btn?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   };
 
+  const navigateToPhase = (phaseId: string, direction: 'forward' | 'backward' = 'forward') => {
+    setNavSlideDir(direction);
+    setHasNavigated(true);
+    setSelectedPhaseId(phaseId);
+    setSelectedActivityId(null);
+    setSelectedPanelId(null);
+    setSearchQuery('');
+    setEditingNodeId(null);
+    setConfirmDeleteNodeId(null);
+    setShowAddActivity(false);
+    setShowAddPanel(false);
+  };
+
+  const navigateToActivity = (
+    activityId: string,
+    direction: 'forward' | 'backward' = 'forward'
+  ) => {
+    setNavSlideDir(direction);
+    setPanelSlideDir('forward');
+    setHasNavigated(true);
+    setSelectedActivityId(activityId);
+    setSearchQuery('');
+    setEditingNodeId(null);
+    setConfirmDeleteNodeId(null);
+    setShowAddPanel(false);
+  };
+
   const handleStepBack = () => {
     setEditingNodeId(null);
     setConfirmDeleteNodeId(null);
     setSearchQuery('');
     if (selectedActivityId) {
+      setNavSlideDir('backward');
+      setHasNavigated(true);
       setSelectedActivityId(null);
       setSelectedPanelId(null);
       setShowAddPanel(false);
       return;
     }
     if (selectedPhaseId) {
+      setNavSlideDir('backward');
+      setHasNavigated(true);
       setSelectedPhaseId(null);
       setShowAddActivity(false);
       return;
     }
     onBack();
   };
+
+  const selectedPhaseIndex = useMemo(
+    () => (selectedPhaseId ? phases.findIndex((p) => p.id === selectedPhaseId) : -1),
+    [phases, selectedPhaseId]
+  );
+  const prevPhase = selectedPhaseIndex > 0 ? phases[selectedPhaseIndex - 1] : null;
+  const nextPhase =
+    selectedPhaseIndex >= 0 && selectedPhaseIndex < phases.length - 1
+      ? phases[selectedPhaseIndex + 1]
+      : null;
+
+  const selectedActivityIndex = useMemo(
+    () =>
+      selectedActivityId
+        ? activitiesInSelectedPhase.findIndex((a) => a.id === selectedActivityId)
+        : -1,
+    [activitiesInSelectedPhase, selectedActivityId]
+  );
+  const prevActivity =
+    selectedActivityIndex > 0 ? activitiesInSelectedPhase[selectedActivityIndex - 1] : null;
+  const nextActivity =
+    selectedActivityIndex >= 0 && selectedActivityIndex < activitiesInSelectedPhase.length - 1
+      ? activitiesInSelectedPhase[selectedActivityIndex + 1]
+      : null;
+
+  const navSlideClass = hasNavigated
+    ? navSlideDir === 'forward'
+      ? 'campus-slide-forward'
+      : 'campus-slide-backward'
+    : '';
+  const panelSlideClass =
+    panelSlideDir === 'forward' ? 'campus-slide-forward' : 'campus-slide-backward';
 
   // --- CRUD Handlers for Phases, Activities, Panels ---
   const handleCreatePhase = async (e: React.FormEvent) => {
@@ -947,9 +986,7 @@ export default function CoursePhasesWorkspace({
         quizOptions: [],
         quizCorrectIndex: -1,
       };
-      const created = isTestMode
-        ? createTestCourseStructureNode(course.id, payload)
-        : await createCourseStructureNode(course.id, payload);
+      const created = await createCourseStructureNode(course.id, payload);
       setNodes((prev) => [...prev, created]);
       setNewPhaseTitle('');
       setNewPhaseDesc('');
@@ -996,9 +1033,7 @@ export default function CoursePhasesWorkspace({
         quizOptions: [],
         quizCorrectIndex: -1,
       };
-      const created = isTestMode
-        ? createTestCourseStructureNode(course.id, payload)
-        : await createCourseStructureNode(course.id, payload);
+      const created = await createCourseStructureNode(course.id, payload);
       setNodes((prev) => [...prev, created]);
       setNewActivityTitle('');
       setNewActivityDesc('');
@@ -1053,9 +1088,7 @@ export default function CoursePhasesWorkspace({
         quizCorrectIndex: firstQuestion ? firstQuestion.correctIndex : -1,
         examConfigJson: examJson,
       };
-      const created = isTestMode
-        ? createTestCourseStructureNode(course.id, payload)
-        : await createCourseStructureNode(course.id, payload);
+      const created = await createCourseStructureNode(course.id, payload);
       setNodes((prev) => [...prev, created]);
       setSelectedPanelId(created.id);
       setNewPanelForm(emptyPanelForm('lectura'));
@@ -1141,11 +1174,7 @@ export default function CoursePhasesWorkspace({
         quizCorrectIndex: -1,
         examConfigJson: '',
       };
-      if (isTestMode) {
-        updateTestCourseStructureNode(course.id, node.id, updatePayload);
-      } else {
-        await updateCourseStructureNode(course.id, node.id, updatePayload);
-      }
+      await updateCourseStructureNode(course.id, node.id, updatePayload);
       setNodes((prev) =>
         prev.map((item) =>
           item.id === node.id
@@ -1214,11 +1243,7 @@ export default function CoursePhasesWorkspace({
         examConfigJson: examJson,
       };
 
-      if (isTestMode) {
-        updateTestCourseStructureNode(course.id, node.id, updatePayload);
-      } else {
-        await updateCourseStructureNode(course.id, node.id, updatePayload);
-      }
+      await updateCourseStructureNode(course.id, node.id, updatePayload);
       setNodes((prev) =>
         prev.map((item) =>
           item.id === node.id
@@ -1273,11 +1298,7 @@ export default function CoursePhasesWorkspace({
         examConfigJson: nextExamJson,
       };
 
-      if (isTestMode) {
-        updateTestCourseStructureNode(course.id, node.id, updatePayload);
-      } else {
-        await updateCourseStructureNode(course.id, node.id, updatePayload);
-      }
+      await updateCourseStructureNode(course.id, node.id, updatePayload);
 
       setNodes((prev) =>
         prev.map((item) =>
@@ -1320,23 +1341,14 @@ export default function CoursePhasesWorkspace({
     setFeedback(null);
     try {
       const content = serializeExamAttemptContent(record);
-      const created = isTestMode
-        ? createTestCoursePanelEntry({
-            courseId: course.id,
-            panelId: panel.id,
-            entryType: 'submission',
-            author: profile,
-            content,
-            attachmentUrl: '',
-          })
-        : await createCoursePanelEntry({
-            courseId: course.id,
-            panelId: panel.id,
-            entryType: 'submission',
-            author: profile,
-            content,
-            attachmentUrl: '',
-          });
+      const created = await createCoursePanelEntry({
+        courseId: course.id,
+        panelId: panel.id,
+        entryType: 'submission',
+        author: profile,
+        content,
+        attachmentUrl: '',
+      });
       const nextEntries = [created, ...entries];
       setEntries(nextEntries);
       await persistAndSyncReadNodes(readNodeIds, nextEntries);
@@ -1400,15 +1412,10 @@ export default function CoursePhasesWorkspace({
         examConfigJson: swapWith.examConfigJson ?? '',
       };
 
-      if (isTestMode) {
-        updateTestCourseStructureNode(course.id, current.id, payloadCurrent);
-        updateTestCourseStructureNode(course.id, swapWith.id, payloadSwap);
-      } else {
-        await Promise.all([
-          updateCourseStructureNode(course.id, current.id, payloadCurrent),
-          updateCourseStructureNode(course.id, swapWith.id, payloadSwap),
-        ]);
-      }
+      await Promise.all([
+        updateCourseStructureNode(course.id, current.id, payloadCurrent),
+        updateCourseStructureNode(course.id, swapWith.id, payloadSwap),
+      ]);
 
       setNodes((prev) =>
         prev.map((item) => {
@@ -1462,11 +1469,7 @@ export default function CoursePhasesWorkspace({
         }
       }
 
-      if (isTestMode) {
-        deleteTestCourseStructureNodes(course.id, idsToDelete);
-      } else {
-        await deleteCourseStructureNodes(course.id, idsToDelete);
-      }
+      await deleteCourseStructureNodes(course.id, idsToDelete);
 
       const idSet = new Set(idsToDelete);
       setNodes((prev) => prev.filter((item) => !idSet.has(item.id)));
@@ -1526,23 +1529,14 @@ export default function CoursePhasesWorkspace({
     setSubmittingPanelId(panel.id);
     setFeedback(null);
     try {
-      const created = isTestMode
-        ? createTestCoursePanelEntry({
-            courseId: course.id,
-            panelId: panel.id,
-            entryType,
-            author: profile,
-            content,
-            attachmentUrl,
-          })
-        : await createCoursePanelEntry({
-            courseId: course.id,
-            panelId: panel.id,
-            entryType,
-            author: profile,
-            content,
-            attachmentUrl,
-          });
+      const created = await createCoursePanelEntry({
+        courseId: course.id,
+        panelId: panel.id,
+        entryType,
+        author: profile,
+        content,
+        attachmentUrl,
+      });
       const nextEntries = [created, ...entries];
       setEntries(nextEntries);
       setNowMs(Date.now());
@@ -1628,21 +1622,12 @@ export default function CoursePhasesWorkspace({
     setSubmittingPanelId(entry.panelId);
     setFeedback(null);
     try {
-      if (isTestMode) {
-        updateTestCoursePanelEntry({
-          courseId: course.id,
-          entryId: entry.id,
-          content: cleanContent,
-          attachmentUrl: cleanUrl,
-        });
-      } else {
-        await updateCoursePanelEntry({
-          courseId: course.id,
-          entryId: entry.id,
-          content: cleanContent,
-          attachmentUrl: cleanUrl,
-        });
-      }
+      await updateCoursePanelEntry({
+        courseId: course.id,
+        entryId: entry.id,
+        content: cleanContent,
+        attachmentUrl: cleanUrl,
+      });
       setEntries((prev) =>
         prev.map((item) =>
           item.id === entry.id
@@ -1698,21 +1683,13 @@ export default function CoursePhasesWorkspace({
     setSubmittingPanelId(entry.panelId);
     setFeedback(null);
     try {
-      const graded = isTestMode
-        ? gradeTestCoursePanelSubmission({
-            courseId: course.id,
-            entryId: entry.id,
-            gradeScore: numericScore,
-            gradeFeedback: gradeFeedbackDraft,
-            gradedByName: profile.displayName,
-          })
-        : await gradeCoursePanelSubmission({
-            courseId: course.id,
-            entryId: entry.id,
-            gradeScore: numericScore,
-            gradeFeedback: gradeFeedbackDraft,
-            gradedByName: profile.displayName,
-          });
+      const graded = await gradeCoursePanelSubmission({
+        courseId: course.id,
+        entryId: entry.id,
+        gradeScore: numericScore,
+        gradeFeedback: gradeFeedbackDraft,
+        gradedByName: profile.displayName,
+      });
 
       setEntries((prev) =>
         prev.map((item) =>
@@ -1767,11 +1744,7 @@ export default function CoursePhasesWorkspace({
     }
     setSubmittingPanelId(entry.panelId);
     try {
-      if (isTestMode) {
-        deleteTestCoursePanelEntry(course.id, entry.id);
-      } else {
-        await deleteCoursePanelEntry(course.id, entry.id);
-      }
+      await deleteCoursePanelEntry(course.id, entry.id);
       const nextEntries = entries.filter((item) => item.id !== entry.id);
       setEntries(nextEntries);
       if (editingEntryId === entry.id) {
@@ -1825,10 +1798,14 @@ export default function CoursePhasesWorkspace({
           : ''
       }
     >
-      <div className={isFullScreenEdit ? 'w-full max-w-none space-y-5' : 'space-y-5'}>
+      <div className={isFullScreenEdit ? 'w-full max-w-none space-y-5 overflow-x-hidden' : 'space-y-5 overflow-x-hidden'}>
       {/* Top Title Header directly below the menu */}
+      <div
+        key={`banner-${selectedActivity?.id ?? selectedPhase?.id ?? course.id}`}
+        className={navSlideClass}
+      >
       {!selectedPhase ? (
-        <div className="bg-blue-950 text-white rounded-2xl p-5 sm:p-6">
+        <EditorialBanner variant="classroom" className="p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
@@ -1836,9 +1813,14 @@ export default function CoursePhasesWorkspace({
               aria-expanded={expandedBannerInfo}
               className="min-w-0 flex-1 text-left flex items-center justify-between gap-3 group cursor-pointer"
             >
-              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors">
-                {course.title}
-              </h2>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-sky-300 truncate">
+                  {getCourseCode(course)} · {course.category}
+                </p>
+                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors truncate">
+                  {course.title}
+                </h2>
+              </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 shrink-0">
                 <span>{expandedBannerInfo ? 'Ocultar info' : 'Ver info'}</span>
                 {expandedBannerInfo ? (
@@ -1854,7 +1836,7 @@ export default function CoursePhasesWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowCourseMetaEditor((v) => !v)}
-                  className="min-h-[38px] px-3.5 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 border border-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[38px] px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Edit3 className="w-3.5 h-3.5 text-sky-300" />
                   <span>{showCourseMetaEditor ? 'Cerrar datos' : 'Datos y fechas'}</span>
@@ -1862,7 +1844,7 @@ export default function CoursePhasesWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowAddPhase((v) => !v)}
-                  className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[38px] px-3.5 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>{showAddPhase ? 'Cancelar' : 'Agregar fase'}</span>
@@ -1872,19 +1854,19 @@ export default function CoursePhasesWorkspace({
           </div>
 
           {expandedBannerInfo && (
-            <div className="mt-3 pt-3 border-t border-blue-800/80 space-y-2">
+            <div className="mt-4 pt-4 border-t border-white/15 space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-mono font-bold text-sky-300">{getCourseCode(course)}</span>
                 <span className="text-blue-300">·</span>
-                <span className="text-blue-200">{course.instructorName}</span>
+                <span className="text-blue-100">{course.instructorName}</span>
                 <span className="text-blue-300">·</span>
-                <span className="text-blue-200">
+                <span className="text-blue-100">
                   {course.category} · {course.level} · {course.duration}
                 </span>
                 {(course.startDate || course.endDate) && (
                   <>
                     <span className="text-blue-300">·</span>
-                    <span className="inline-flex items-center gap-1 text-blue-200">
+                    <span className="inline-flex items-center gap-1 text-blue-100">
                       <Calendar className="w-3.5 h-3.5 text-sky-300" />
                       {course.startDate || 'Sin inicio'} → {course.endDate || 'Sin cierre'}
                     </span>
@@ -1903,9 +1885,9 @@ export default function CoursePhasesWorkspace({
               )}
             </div>
           )}
-        </div>
+        </EditorialBanner>
       ) : !selectedActivity ? (
-        <div className="bg-blue-950 text-white rounded-2xl p-5 sm:p-6">
+        <EditorialBanner variant="classroom" className="p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
@@ -1913,9 +1895,12 @@ export default function CoursePhasesWorkspace({
               aria-expanded={Boolean(expandedNodeInfoIds[selectedPhase.id])}
               className="min-w-0 flex-1 text-left flex items-center justify-between gap-3 group cursor-pointer"
             >
-              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors">
-                {selectedPhase.title}
-              </h2>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-sky-300 truncate">{course.title}</p>
+                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors truncate">
+                  {selectedPhase.title}
+                </h2>
+              </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 shrink-0">
                 <span>{expandedNodeInfoIds[selectedPhase.id] ? 'Ocultar info' : 'Ver info'}</span>
                 {expandedNodeInfoIds[selectedPhase.id] ? (
@@ -1930,7 +1915,7 @@ export default function CoursePhasesWorkspace({
               <button
                 type="button"
                 onClick={() => setShowAddActivity((v) => !v)}
-                className="min-h-[38px] px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="min-h-[38px] px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 <span>{showAddActivity ? 'Cancelar' : 'Agregar actividad'}</span>
@@ -1939,22 +1924,22 @@ export default function CoursePhasesWorkspace({
           </div>
 
           {expandedNodeInfoIds[selectedPhase.id] && (
-            <div className="mt-3 pt-3 border-t border-blue-800/80 space-y-1.5">
+            <div className="mt-4 pt-4 border-t border-white/15 space-y-1.5">
               <p className="text-xs font-semibold text-sky-300">{course.title}</p>
               {selectedPhase.description ? (
                 <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
                   {selectedPhase.description}
                 </p>
               ) : (
-                <p className="text-xs text-blue-200/70 italic">
+                <p className="text-xs text-blue-200/75 italic">
                   Sin descripción adicional para esta fase.
                 </p>
               )}
             </div>
           )}
-        </div>
+        </EditorialBanner>
       ) : (
-        <div className="bg-blue-950 text-white rounded-2xl p-5 sm:p-6">
+        <EditorialBanner variant="classroom" className="p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
@@ -1962,9 +1947,12 @@ export default function CoursePhasesWorkspace({
               aria-expanded={Boolean(expandedNodeInfoIds[selectedActivity.id])}
               className="min-w-0 flex-1 text-left flex items-center justify-between gap-3 group cursor-pointer"
             >
-              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors">
-                {selectedActivity.title}
-              </h2>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-sky-300 truncate">{selectedPhase.title}</p>
+                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight group-hover:text-sky-200 transition-colors truncate">
+                  {selectedActivity.title}
+                </h2>
+              </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 shrink-0">
                 <span>
                   {expandedNodeInfoIds[selectedActivity.id] ? 'Ocultar info' : 'Ver info'}
@@ -1981,7 +1969,7 @@ export default function CoursePhasesWorkspace({
               <button
                 type="button"
                 onClick={() => setShowAddPanel((v) => !v)}
-                className="min-h-[38px] px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="min-h-[38px] px-4 py-2 rounded-lg bg-sky-400 hover:bg-sky-300 text-blue-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
               >
                 <Plus className="w-4 h-4" />
                 <span>{showAddPanel ? 'Cerrar formulario' : 'Agregar panel'}</span>
@@ -1990,58 +1978,21 @@ export default function CoursePhasesWorkspace({
           </div>
 
           {expandedNodeInfoIds[selectedActivity.id] && (
-            <div className="mt-3 pt-3 border-t border-blue-800/80 space-y-1.5">
+            <div className="mt-4 pt-4 border-t border-white/15 space-y-1.5">
               <p className="text-xs font-semibold text-sky-300">{selectedPhase.title}</p>
               {selectedActivity.description ? (
                 <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
                   {selectedActivity.description}
                 </p>
               ) : (
-                <p className="text-xs text-blue-200/70 italic">
+                <p className="text-xs text-blue-200/75 italic">
                   Sin descripción adicional para esta actividad.
                 </p>
               )}
             </div>
           )}
-        </div>
+        </EditorialBanner>
       )}
-
-      {/* Línea de trabajos hechos por curso */}
-      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-blue-950 inline-flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Línea de trabajos hechos</span>
-            </span>
-            <span className="text-slate-300">·</span>
-            <span className="font-mono text-slate-600">
-              {courseWorksProgress.completedBlocks} de {courseWorksProgress.totalBlocks} bloques leídos
-            </span>
-            {courseWorksProgress.submissionsCount > 0 && (
-              <>
-                <span className="text-slate-300">·</span>
-                <span className="font-mono text-emerald-700 font-semibold">
-                  {courseWorksProgress.submissionsCount}{' '}
-                  {courseWorksProgress.submissionsCount === 1
-                    ? 'trabajo entregado'
-                    : 'trabajos entregados'}
-                </span>
-              </>
-            )}
-          </div>
-          <span className="font-mono tabular-nums font-bold text-sky-700">
-            {courseWorksProgress.progressPercent}% completado
-          </span>
-        </div>
-        <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden border border-slate-200/80">
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${
-              courseWorksProgress.progressPercent >= 100 ? 'bg-emerald-600' : 'bg-sky-600'
-            }`}
-            style={{ width: `${courseWorksProgress.progressPercent}%` }}
-          />
-        </div>
       </div>
 
       {/* Navigation & Edit Bar */}
@@ -2051,16 +2002,62 @@ export default function CoursePhasesWorkspace({
             isFullScreenEdit ? 'sticky top-0 z-20 bg-white pt-1' : ''
           }`}
         >
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             {selectedPhase && (
               <button
                 type="button"
                 onClick={handleStepBack}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-blue-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-blue-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Volver</span>
               </button>
+            )}
+
+            {selectedPhase && !selectedActivity && phases.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!prevPhase}
+                  onClick={() => prevPhase && navigateToPhase(prevPhase.id, 'backward')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Fase anterior</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextPhase}
+                  onClick={() => nextPhase && navigateToPhase(nextPhase.id, 'forward')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-blue-950 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <span>Siguiente fase</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {selectedActivity && activitiesInSelectedPhase.length > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!prevActivity}
+                  onClick={() => prevActivity && navigateToActivity(prevActivity.id, 'backward')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Actividad anterior</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextActivity}
+                  onClick={() => nextActivity && navigateToActivity(nextActivity.id, 'forward')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-blue-950 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <span>Siguiente actividad</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
 
@@ -2140,7 +2137,7 @@ export default function CoursePhasesWorkspace({
         </div>
       ) : !selectedPhase ? (
         /* ================= LEVEL 1: FASES ================= */
-        <div className="space-y-5">
+        <div key={`level-phases-${course.id}`} className={`space-y-5 ${navSlideClass}`}>
           {/* Teacher Edit Mode: Inline Course Metadata & Dates Editor */}
           {canEdit && editMode && showCourseMetaEditor && onCourseUpdated && (
             <form
@@ -2591,12 +2588,7 @@ export default function CoursePhasesWorkspace({
                           <div className="flex flex-col sm:items-end gap-2 shrink-0 sm:pl-4">
                             <button
                               type="button"
-                              onClick={() => {
-                                setSelectedPhaseId(phase.id);
-                                setSelectedActivityId(null);
-                                setSearchQuery('');
-                                setEditingNodeId(null);
-                              }}
+                              onClick={() => navigateToPhase(phase.id, 'forward')}
                               className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <span>Ingresar a la fase</span>
@@ -2677,7 +2669,7 @@ export default function CoursePhasesWorkspace({
         </div>
       ) : !selectedActivity ? (
         /* ================= LEVEL 2: ACTIVIDADES DENTRO DE LA FASE ================= */
-        <div className="space-y-5">
+        <div key={`level-phase-${selectedPhase.id}`} className={`space-y-5 ${navSlideClass}`}>
           {/* Inline Add Activity Form */}
           {canEdit && editMode && showAddActivity && (
             <form
@@ -2891,11 +2883,7 @@ export default function CoursePhasesWorkspace({
                           <div className="flex flex-col sm:items-end gap-2 shrink-0 sm:pl-4">
                             <button
                               type="button"
-                              onClick={() => {
-                                setSelectedActivityId(activity.id);
-                                setSearchQuery('');
-                                setEditingNodeId(null);
-                              }}
+                              onClick={() => navigateToActivity(activity.id, 'forward')}
                               className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <span>Abrir actividad</span>
@@ -2982,7 +2970,62 @@ export default function CoursePhasesWorkspace({
         </div>
       ) : (
         /* ================= LEVEL 3: PANELES DENTRO DE LA ACTIVIDAD ================= */
-        <div className="space-y-5">
+        <div
+          key={`level-activity-${selectedActivity.id}`}
+          className={`space-y-5 ${navSlideClass}`}
+        >
+          {/* On-screen Modal Notice when opening an activity */}
+          {activityReadNoticeOpen && !canEdit && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="activity-read-notice-title"
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-blue-950/60 backdrop-blur-xs"
+              onClick={() => setActivityReadNoticeOpen(false)}
+            >
+              <div
+                className="w-full max-w-md bg-white rounded-2xl border border-amber-200 shadow-2xl p-6 space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                    <AlertCircle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3
+                      id="activity-read-notice-title"
+                      className="text-base font-extrabold text-blue-950"
+                    >
+                      Importante para poder calificar
+                    </h3>
+                    <p className="text-sm text-slate-700 mt-1.5 leading-relaxed">
+                      Debes marcar como visto todas y cada una de las secciones de esta actividad
+                      para poder calificar tu trabajo.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActivityReadNoticeOpen(false)}
+                    className="min-h-[40px] px-5 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    Entendido
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Persistent Activity Reminder Banner */}
+          <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-amber-950">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <strong className="font-bold">Recuerda:</strong> debes marcar como visto todas y cada
+              una de las secciones de esta actividad para poder calificar.
+            </p>
+          </div>
+
           {/* Inline Panel Builder (Teacher Edit Mode) */}
           {canEdit && editMode && showAddPanel && (
             <form
@@ -3244,9 +3287,9 @@ export default function CoursePhasesWorkspace({
 
                 {/* Active Single Panel (Flat clean surface, no bubble nesting) */}
                 <section
-                  key={panel.id}
+                  key={`panel-${panel.id}`}
                   role="tabpanel"
-                  className={`bg-white border-x border-b border-slate-200 ${accent.leftBar}`}
+                  className={`bg-white border-x border-b border-slate-200 ${accent.leftBar} ${panelSlideClass}`}
                 >
                     {/* Panel Header */}
                     <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

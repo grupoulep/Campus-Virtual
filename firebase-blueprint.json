@@ -7,7 +7,7 @@
       "properties": {
         "uid": {
           "type": "string",
-          "description": "UID de Firebase Auth del usuario o identificador de estudiante de prueba.",
+          "description": "UID de Firebase Auth del usuario.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -107,6 +107,22 @@
           "type": "string",
           "description": "Presentación breve del estudiante.",
           "maxLength": 400
+        },
+        "assignedCourseIds": {
+          "type": "array",
+          "description": "Listado de IDs de cursos asignados a un profesor.",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "allowedPanels": {
+          "type": "array",
+          "description": "Listado de secciones/paneles habilitados para un profesor.",
+          "items": {
+            "type": "string",
+            "maxLength": 40
+          }
         },
         "createdAt": {
           "type": "string",

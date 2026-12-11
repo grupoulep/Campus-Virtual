@@ -1,6 +1,17 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { deleteApp, getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { initGlobalPlatformErrorTracking, reportPlatformError } from './errorTracker';
 
@@ -8,9 +19,50 @@ export const CAMPUS_EMAIL_DOMAIN = 'campus.fundacionulep.fun';
 export const PRIMARY_ADMIN_CEDULA = '902050377';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+
+function createFirestoreInstance(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
+
+export async function createSecondaryTeacherAuthAccount(params: {
+  cedula: string;
+  password: string;
+  displayName: string;
+}): Promise<string> {
+  const internalEmail = cedulaToCampusEmail(params.cedula);
+  const secondaryAppName = `teacher-provisioner-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, internalEmail, params.password);
+    if (params.displayName.trim()) {
+      await updateProfile(cred.user, { displayName: params.displayName.trim().slice(0, 160) });
+    }
+    const uid = cred.user.uid;
+    await signOut(secondaryAuth);
+    return uid;
+  } finally {
+    try {
+      await deleteApp(secondaryApp);
+    } catch {
+      // Ignore secondary app cleanup errors
+    }
+  }
+}
 
 export function normalizeCedula(raw: string): string {
   return raw.replace(/\D+/g, '').slice(0, 15);
@@ -152,10 +204,20 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return;
+    } catch (error) {
+      const isOfflineErr =
+        error instanceof Error && error.message.includes('the client is offline');
+      if (!isOfflineErr) {
+        return;
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }

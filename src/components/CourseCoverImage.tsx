@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookOpen } from 'lucide-react';
 import { withBase } from '../security/paths';
 
@@ -8,8 +8,14 @@ interface CourseCoverImageProps {
   className?: string;
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 export default function CourseCoverImage({ src, alt, className = '' }: CourseCoverImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -22,9 +28,11 @@ export default function CourseCoverImage({ src, alt, className = '' }: CourseCov
     );
   }
 
+  const resolvedSrc = SAFE_DATA_IMAGE_RE.test(src.trim()) ? src.trim() : withBase(src);
+
   return (
     <img
-      src={withBase(src)}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

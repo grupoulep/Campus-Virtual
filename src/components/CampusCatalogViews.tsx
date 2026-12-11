@@ -1,12 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  ChevronDown,
-  ChevronUp,
   Loader2,
 } from 'lucide-react';
 import { listCourseLessons } from '../campus/firestoreCampus';
-import { listTestCourseLessons } from '../campus/testMode';
 import {
   getCourseCode,
   type CampusCourse,
@@ -14,6 +11,7 @@ import {
   type CampusLesson,
   type CampusUserProfile,
 } from '../campus/types';
+import { EditorialBanner } from './CampusVisuals';
 import CourseCoverImage from './CourseCoverImage';
 import ExpandableBox from './ExpandableBox';
 
@@ -21,18 +19,15 @@ interface DashboardProps {
   profile: CampusUserProfile;
   courses: CampusCourse[];
   enrollments: CampusEnrollment[];
-  isTestMode: boolean;
 }
 
 export function CampusDashboardView({
   profile,
   courses,
   enrollments,
-  isTestMode,
 }: DashboardProps) {
-  const [expandedCourseId, setExpandedCourseId] = useState<string | null>(null);
   const [lessonsByCourse, setLessonsByCourse] = useState<Record<string, CampusLesson[]>>({});
-  const [loadingCourseId, setLoadingCourseId] = useState<string | null>(null);
+  const [loadingLessons, setLoadingLessons] = useState(false);
 
   const enrolledItems = useMemo(
     () =>
@@ -47,62 +42,92 @@ export function CampusDashboardView({
     [enrollments, courses]
   );
 
-  const handleToggleCourse = async (courseId: string) => {
-    if (expandedCourseId === courseId) {
-      setExpandedCourseId(null);
+  useEffect(() => {
+    let active = true;
+    const courseIds = enrolledItems.map((item) => item.course.id);
+
+    if (courseIds.length === 0) {
+      setLoadingLessons(false);
       return;
     }
 
-    setExpandedCourseId(courseId);
+    setLoadingLessons(true);
+    void Promise.all(
+      courseIds.map(async (id) => {
+        try {
+          const loaded = await listCourseLessons(id);
+          return [id, loaded] as const;
+        } catch {
+          return [id, [] as CampusLesson[]] as const;
+        }
+      })
+    ).then((results) => {
+      if (!active) return;
+      const next: Record<string, CampusLesson[]> = {};
+      for (const [id, list] of results) {
+        next[id] = list;
+      }
+      setLessonsByCourse(next);
+      setLoadingLessons(false);
+    });
 
-    if (lessonsByCourse[courseId]) {
-      return;
-    }
-
-    if (isTestMode) {
-      const loaded = listTestCourseLessons(courseId);
-      setLessonsByCourse((prev) => ({ ...prev, [courseId]: loaded }));
-      return;
-    }
-
-    setLoadingCourseId(courseId);
-    try {
-      const loaded = await listCourseLessons(courseId);
-      setLessonsByCourse((prev) => ({ ...prev, [courseId]: loaded }));
-    } finally {
-      setLoadingCourseId(null);
-    }
-  };
+    return () => {
+      active = false;
+    };
+  }, [enrolledItems]);
 
   return (
     <div className="space-y-6">
-      {/* Greeting Rectangle */}
-      <div className="bg-blue-950 text-white rounded-lg p-6 sm:p-8">
-        <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
-          Hola, {profile.displayName}
-        </h2>
-        <p className="text-sm sm:text-base text-blue-100/90 mt-2">
-          ¡Mucho ánimo! Cada paso que das hoy te acerca a tus metas.
-        </p>
-      </div>
-
-      {/* Expandable Course Blocks with Grades Table */}
-      <ExpandableBox
-        maxHeight={460}
-        forceExpanded={expandedCourseId !== null}
-        className="border-y border-slate-200"
-      >
-        <div className="divide-y divide-slate-200">
-        {enrolledItems.length === 0 ? (
-          <div className="py-8 text-sm text-slate-600">
-            Aún no tienes cursos asignados.
+      {/* Redesigned Student Welcome Banner */}
+      <EditorialBanner variant="welcome" className="p-6 sm:p-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="min-w-0">
+            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+              Hola, {profile.displayName}
+            </h2>
+            <p className="text-sm sm:text-base text-blue-100/90 mt-1.5 max-w-2xl leading-relaxed">
+              ¡Mucho ánimo! Cada paso que das hoy te acerca a tus metas académicas.
+            </p>
           </div>
-        ) : (
-          enrolledItems.map(({ course, enrollment }) => {
-            const isOpen = expandedCourseId === course.id;
-            const courseCode = getCourseCode(course);
+
+          <div className="flex items-center gap-5 pt-3 sm:pt-0 border-t sm:border-t-0 sm:border-l border-white/15 sm:pl-6 shrink-0">
+            <div>
+              <p className="text-xs text-blue-200/80">Cursos activos</p>
+              <p className="text-2xl font-extrabold font-mono tabular-nums text-white mt-0.5">
+                {enrolledItems.length}
+              </p>
+            </div>
+            <div className="h-9 w-px bg-white/15" aria-hidden="true" />
+            <div>
+              <p className="text-xs text-blue-200/80">Avance general</p>
+              <p className="text-2xl font-extrabold font-mono tabular-nums text-sky-300 mt-0.5">
+                {enrolledItems.length > 0
+                  ? `${Math.round(
+                      enrolledItems.reduce((acc, item) => acc + (item.enrollment.progressPercent || 0), 0) /
+                        enrolledItems.length
+                    )}%`
+                  : '0%'}
+              </p>
+            </div>
+          </div>
+        </div>
+      </EditorialBanner>
+
+      {/* Always-visible Grades Boxes ("Cuadros de notas") */}
+      {enrolledItems.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
+          Aún no tienes cursos asignados.
+        </div>
+      ) : (
+        <div
+          className={
+            enrolledItems.length === 1
+              ? 'grid grid-cols-1 gap-6'
+              : 'grid grid-cols-1 xl:grid-cols-2 gap-6'
+          }
+        >
+          {enrolledItems.map(({ course, enrollment }) => {
             const lessons = lessonsByCourse[course.id] ?? [];
-            const isLoading = loadingCourseId === course.id;
             const completedSet = new Set(enrollment.completedLessonIds);
 
             const gradeRows = lessons.map((lesson) => {
@@ -118,141 +143,85 @@ export function CampusDashboardView({
               };
             });
 
-            const gradedScores = gradeRows
-              .map((r) => r.score)
-              .filter((v): v is number => typeof v === 'number');
-            const pendingCount = gradeRows.filter((r) => !r.isGraded).length;
+            const gradedRows = gradeRows.filter((r) => r.isGraded && r.score !== null);
+            const pendingRows = gradeRows.filter((r) => !r.isGraded);
             const averageScore =
-              gradedScores.length > 0
-                ? (gradedScores.reduce((acc, n) => acc + n, 0) / gradedScores.length).toFixed(1)
+              gradedRows.length > 0
+                ? (
+                    gradedRows.reduce((acc, row) => acc + (row.score ?? 0), 0) / gradedRows.length
+                  ).toFixed(1)
                 : '—';
 
-            const doneCount = enrollment.completedLessonIds.length;
-            const totalUnits = Math.max(lessons.length, course.lessonCount, doneCount, 1);
-            const displayPercent = Math.max(
-              0,
-              Math.min(
-                100,
-                enrollment.progressPercent > 0
-                  ? enrollment.progressPercent
-                  : doneCount > 0
-                  ? Math.round((doneCount / totalUnits) * 100)
-                  : 0
-              )
-            );
-
             return (
-              <div key={course.id} className="bg-white">
-                <button
-                  type="button"
-                  onClick={() => void handleToggleCourse(course.id)}
-                  aria-expanded={isOpen}
-                  className="w-full px-4 py-4 flex flex-col gap-2.5 text-left hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  <div className="w-full flex items-center justify-between gap-4">
-                    <div className="min-w-0 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3">
-                      <span className="text-sm sm:text-base font-bold text-blue-950 truncate">
-                        {course.title}
-                      </span>
-                      <span className="text-xs font-mono tabular-nums font-semibold text-sky-700 shrink-0">
-                        {courseCode}
-                      </span>
-                    </div>
-                    {isOpen ? (
-                      <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                    )}
+              <section
+                key={course.id}
+                aria-label={`Cuadro de notas de ${course.title}`}
+                className="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col"
+              >
+                {/* Header: Only course name and final grade */}
+                <div className="px-5 py-4 bg-slate-50/70 border-b border-slate-200 flex items-center justify-between gap-4">
+                  <h3 className="text-base sm:text-lg font-extrabold text-blue-950 tracking-tight min-w-0 truncate">
+                    {course.title}
+                  </h3>
+                  <div className="text-right shrink-0">
+                    <p className="text-[11px] font-semibold text-slate-500">Nota definitiva</p>
+                    <p className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-blue-950 leading-tight">
+                      {averageScore === '—' ? '—' : `${averageScore} / 5.0`}
+                    </p>
                   </div>
+                </div>
 
-                  {/* Línea de trabajos hechos por curso */}
-                  <div className="w-full space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-600">
-                        Trabajos hechos:{' '}
-                        <span className="font-mono font-bold text-blue-950">{doneCount}</span>
-                      </span>
-                      <span className="font-mono tabular-nums font-bold text-sky-700">
-                        {displayPercent}%
-                      </span>
+                {/* Body: Obtained grades and missing grades */}
+                <div className="flex-1">
+                  {loadingLessons && lessons.length === 0 ? (
+                    <div className="p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                      <span>Cargando notas...</span>
                     </div>
-                    <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden border border-slate-200/80">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          displayPercent >= 100 ? 'bg-emerald-600' : 'bg-sky-600'
-                        }`}
-                        style={{ width: `${displayPercent}%` }}
-                      />
+                  ) : gradeRows.length === 0 ? (
+                    <div className="p-6 text-xs sm:text-sm text-slate-500">
+                      No hay evaluaciones registradas en este curso.
                     </div>
-                  </div>
-                </button>
-
-                {isOpen && (
-                  <div className="border-t border-slate-200">
-                    {isLoading ? (
-                      <div className="p-6 flex items-center justify-center gap-2 text-xs text-slate-500">
-                        <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
-                        <span>Cargando notas...</span>
-                      </div>
-                    ) : gradeRows.length === 0 ? (
-                      <div className="p-5 text-xs text-slate-500">
-                        No hay evaluaciones registradas en este curso.
-                      </div>
-                    ) : (
-                      <ExpandableBox maxHeight={280}>
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse text-sm">
-                            <thead>
-                              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                                <th className="py-3 px-5">Evaluación</th>
-                                <th className="py-3 px-4">Estado</th>
-                                <th className="py-3 px-5 text-right">Nota</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {gradeRows.map((row) => (
-                                <tr key={row.id} className="hover:bg-slate-50/70">
-                                  <td className="py-3 px-5 text-xs sm:text-sm font-medium text-blue-950">
-                                    {row.order}. {row.title}
-                                  </td>
-                                  <td className="py-3 px-4 text-xs font-semibold">
-                                    <span
-                                      className={
-                                        row.isGraded ? 'text-emerald-700' : 'text-amber-700'
-                                      }
-                                    >
-                                      {row.isGraded ? 'Calificada' : 'Pendiente'}
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-5 text-right font-mono tabular-nums text-xs sm:text-sm font-bold text-blue-950">
-                                    {row.score !== null ? `${row.score.toFixed(1)} / 5.0` : '—'}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                            <tfoot>
-                              <tr className="border-t border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-700">
-                                <td className="py-3 px-5">
-                                  Calificadas: {gradedScores.length} · Faltan: {pendingCount}
-                                </td>
-                                <td className="py-3 px-4">Promedio</td>
-                                <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-blue-950">
-                                  {averageScore === '—' ? '—' : `${averageScore} / 5.0`}
-                                </td>
-                              </tr>
-                            </tfoot>
-                          </table>
-                        </div>
-                      </ExpandableBox>
-                    )}
-                  </div>
-                )}
-              </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-sm">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-white text-xs font-semibold text-slate-500">
+                            <th className="py-3 px-5">Evaluación</th>
+                            <th className="py-3 px-4">Estado</th>
+                            <th className="py-3 px-5 text-right">Nota</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {gradeRows.map((row) => (
+                            <tr key={row.id} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="py-3 px-5 text-xs sm:text-sm font-medium text-blue-950">
+                                {row.order}. {row.title}
+                              </td>
+                              <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                                <span
+                                  className={
+                                    row.isGraded ? 'text-emerald-700' : 'text-amber-700'
+                                  }
+                                >
+                                  {row.isGraded ? 'Calificada' : 'Pendiente'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-5 text-right font-mono tabular-nums text-xs sm:text-sm font-bold text-blue-950 whitespace-nowrap">
+                                {row.score !== null ? `${row.score.toFixed(1)} / 5.0` : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </section>
             );
-          })
-        )}
+          })}
         </div>
-      </ExpandableBox>
+      )}
     </div>
   );
 }
@@ -288,8 +257,21 @@ export function CampusCatalogView({
     }
 
     return (
-      <ExpandableBox maxHeight={640} fadeTone="slate" className="rounded-xl overflow-hidden">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="space-y-6">
+        <EditorialBanner variant="classroom" className="p-5 sm:p-6">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-sky-300">
+              Mis cursos inscritos · {enrolledCourses.length}{' '}
+              {enrolledCourses.length === 1 ? 'curso activo' : 'cursos activos'}
+            </p>
+            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-balance mt-0.5">
+              Selecciona tu aula para continuar aprendiendo
+            </h2>
+          </div>
+        </EditorialBanner>
+
+        <ExpandableBox maxHeight={640} fadeTone="slate" className="rounded-xl overflow-hidden">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {enrolledCourses.map((course) => {
             const enrollment = enrollments.find((e) => e.courseId === course.id);
             const doneCount = enrollment?.completedLessonIds.length ?? 0;
@@ -359,8 +341,9 @@ export function CampusCatalogView({
               </article>
             );
           })}
-        </div>
-      </ExpandableBox>
+          </div>
+        </ExpandableBox>
+      </div>
     );
   }
 

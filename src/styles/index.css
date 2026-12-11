@@ -9,3 +9,26 @@ html {
   background-color: #ffffff;
   font-family: var(--font-sans);
 }
+
+@keyframes campusFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.campus-slide-forward,
+.campus-slide-backward {
+  animation: campusFadeIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .campus-slide-forward,
+  .campus-slide-backward {
+    animation: none;
+    will-change: auto;
+  }
+}

@@ -2,16 +2,13 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
-  BookOpen,
   CheckCircle2,
   Eye,
   EyeOff,
-  GraduationCap,
   IdCard,
   Loader2,
   Lock,
-  ShieldCheck,
-  UserCog,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { useCampusAuth } from '../campus/CampusAuthContext';
@@ -24,15 +21,17 @@ import {
   normalizePhone,
 } from '../campus/firebase';
 import { BLUEPRINT_LIMITS } from '../campus/types';
-import { withBase } from '../security/paths';
 
 type AuthTab = 'login' | 'register';
 
-export default function CampusLoginPanel() {
+export default function CampusLoginPanel({
+  maintenanceActive = false,
+}: {
+  maintenanceActive?: boolean;
+}) {
   const {
     signInWithCedula,
     registerWithCedula,
-    enterTestMode,
     signingIn,
     authError,
     emailPasswordDisabled,
@@ -58,7 +57,6 @@ export default function CampusLoginPanel() {
   const [contactEmail, setContactEmail] = useState('');
 
   const [localError, setLocalError] = useState('');
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   const switchTab = (next: AuthTab) => {
     setAuthTab(next);
@@ -94,6 +92,7 @@ export default function CampusLoginPanel() {
 
   const handleRegisterSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (maintenanceActive) return;
     setLocalError('');
 
     if (firstName.trim().length < 2 || firstLastName.trim().length < 2) {
@@ -148,59 +147,11 @@ export default function CampusLoginPanel() {
   const activeError = localError || authError;
 
   return (
-    <section className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-        {/* Left Column: Campus Visual & Institutional Overview */}
-        <div className="lg:col-span-5 bg-blue-950 text-white p-7 sm:p-9 flex flex-col justify-between gap-7">
-          <div>
-            <p className="text-xs font-semibold text-sky-300 tracking-wide">
-              Fundación ULEP · Plataforma Educativa
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance mt-2 leading-tight">
-              Bienvenido al Campus Virtual de aprendizaje
-            </h1>
-            <p className="text-sm text-blue-100/85 mt-3 leading-relaxed">
-              Accede con tu número de cédula y contraseña a tus cursos inscritos, lecciones por
-              módulo, autoevaluaciones y constancias de avance.
-            </p>
-          </div>
-
-          <div className="rounded-xl overflow-hidden bg-white border border-blue-800/60">
-            {heroImgFailed ? (
-              <div className="aspect-[16/10] flex flex-col items-center justify-center bg-blue-900/50 p-6 text-center">
-                <GraduationCap className="w-10 h-10 text-sky-300 mb-2" />
-                <p className="text-sm font-semibold text-white">Aula Virtual Fundación ULEP</p>
-              </div>
-            ) : (
-              <img
-                src={withBase('/assets/media/campus-virtual.jpg')}
-                alt="Ilustración del Campus Virtual de Fundación ULEP"
-                referrerPolicy="no-referrer"
-                onError={() => setHeroImgFailed(true)}
-                className="w-full aspect-[16/10] object-cover"
-              />
-            )}
-          </div>
-
-          <div className="space-y-3 pt-2 border-t border-blue-900 text-xs text-blue-100/90">
-            <div className="flex items-start gap-2.5">
-              <BookOpen className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
-              <span>Catálogo abierto con matrícula inmediata y seguimiento por lección.</span>
-            </div>
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
-              <span>
-                Registro estudiantil con validación previa desde el panel de Administración.
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column: Login & Student Registration Panel */}
-        <div className="lg:col-span-7 p-6 sm:p-9 flex flex-col justify-center">
-          <div className="max-w-xl w-full mx-auto">
-            <p className="text-xs font-semibold text-sky-700">Acceso institucional</p>
-            <h2 className="text-2xl font-extrabold text-blue-950 tracking-tight mt-1">
+    <section className="relative z-10 w-full max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="p-6 sm:p-9 flex flex-col justify-center">
+          <div className="w-full mx-auto">
+            <h2 className="text-2xl font-extrabold text-blue-950 tracking-tight">
               {authTab === 'login' ? 'Iniciar sesión' : 'Solicitud de registro estudiantil'}
             </h2>
             <p className="text-sm text-slate-600 mt-1 leading-relaxed">
@@ -349,34 +300,24 @@ export default function CampusLoginPanel() {
                     </>
                   )}
                 </button>
-
-                {/* TEMPORARY TEST MODE: Quick-access buttons (remove when requested) */}
-                <div className="pt-4 border-t border-slate-200 space-y-2.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    Acceso rápido · Modo prueba
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      disabled={signingIn}
-                      onClick={() => enterTestMode('student')}
-                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 text-blue-950 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <GraduationCap className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>Estudiante de prueba</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={signingIn}
-                      onClick={() => enterTestMode('teacher')}
-                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 text-blue-950 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <UserCog className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span>Profesor de prueba</span>
-                    </button>
+              </form>
+            ) : maintenanceActive ? (
+              <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/70 p-6 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                    <Wrench className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-blue-950">
+                      La plataforma se encuentra en mantenimiento
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-700 mt-1 leading-relaxed">
+                      El registro de nuevos estudiantes y los cambios en la plataforma están
+                      temporalmente suspendidos. Por favor, intenta nuevamente más tarde.
+                    </p>
                   </div>
                 </div>
-              </form>
+              </div>
             ) : (
               <form onSubmit={(e) => void handleRegisterSubmit(e)} className="mt-4 space-y-3">
                 {/* Row 1: Nombre 1 & Nombre 2 */}
@@ -702,13 +643,6 @@ export default function CampusLoginPanel() {
                 </button>
               </form>
             )}
-
-            <div className="mt-5 pt-4 border-t border-slate-200 flex items-center gap-2.5 text-xs text-slate-500">
-              <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
-              <span>
-                Acceso exclusivo con cédula y contraseña · Validación institucional Fundación ULEP.
-              </span>
-            </div>
           </div>
         </div>
       </div>

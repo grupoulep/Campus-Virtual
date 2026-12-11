@@ -26,10 +26,6 @@ import {
 import { auth, db } from '../../campus/firebase';
 import { fetchSqlSystemStatus, type SqlSystemStatus } from '../../campus/sqlSync';
 
-interface TeacherSqlStatusSectionProps {
-  isTestMode: boolean;
-}
-
 interface ServiceCheckState {
   active: boolean;
   label: string;
@@ -82,7 +78,7 @@ const ERROR_CATEGORY_LABELS: Record<PlatformErrorCategory, string> = {
   runtime: 'Sistema',
 };
 
-export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatusSectionProps) {
+export default function TeacherSqlStatusSection() {
   const [loading, setLoading] = useState(true);
   const [sqlStatus, setSqlStatus] = useState<SqlSystemStatus | null>(null);
   const [firestoreCheck, setFirestoreCheck] = useState<ServiceCheckState | null>(null);
@@ -112,8 +108,6 @@ export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatus
         label: 'Autenticación Firebase',
         detail: currentUser
           ? `Sesión verificada (${currentUser.email ?? currentUser.uid})`
-          : isTestMode
-          ? 'Modo de prueba local (sin sesión Firebase activa)'
           : 'Sin sesión activa',
       });
 
@@ -167,9 +161,7 @@ export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatus
         setFirestoreCheck({
           active: false,
           label: 'Base documental Firestore',
-          detail: isTestMode
-            ? 'En modo prueba se usan datos locales en memoria'
-            : 'Inicia sesión real para verificar Firestore',
+          detail: 'Inicia sesión para verificar Firestore',
         });
       }
 
@@ -192,15 +184,13 @@ export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatus
         setSqlStatus({
           connected: false,
           checkedAtIso: new Date().toISOString(),
-          error: isTestMode
-            ? 'Inicia sesión con tu cuenta docente o administrativa real para consultar el almacenamiento y conexiones en vivo de Cloud SQL.'
-            : 'Se requiere una sesión activa para consultar el estado de Cloud SQL.',
+          error: 'Se requiere una sesión activa para consultar el estado de Cloud SQL.',
         });
       }
     } finally {
       setLoading(false);
     }
-  }, [isTestMode]);
+  }, []);
 
   useEffect(() => {
     void runDiagnostics();
@@ -385,6 +375,25 @@ export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatus
               .
             </p>
           </div>
+
+          {sqlStatus?.connected && (storagePercent >= 85 || sqlStatus.maintenanceActive) && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 flex items-start gap-2.5 text-xs text-red-900"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold text-red-950">
+                  Alerta de capacidad crítica ({storagePercent.toFixed(2)}% utilizado)
+                </p>
+                <p className="leading-relaxed">
+                  Se superó el umbral del 85% de almacenamiento en Cloud SQL. El panel docente
+                  continúa operando con normalidad para gestionar cursos y liberar espacio o
+                  ampliar la cuota de base de datos.
+                </p>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* SQL Connections Limit Card */}

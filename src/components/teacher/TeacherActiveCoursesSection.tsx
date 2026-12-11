@@ -1,17 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowRight,
+  Camera,
   Check,
   Edit3,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
   Plus,
   Save,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type { CourseFormPayload } from '../../campus/firestoreCampus';
+import { uploadCourseCoverImage } from '../../campus/sqlSync';
 import {
+  BLUEPRINT_LIMITS,
   CAMPUS_COVER_OPTIONS,
   COURSE_CATEGORIES,
   getCourseCode,
@@ -25,11 +32,46 @@ import CoursePhasesWorkspace from '../CoursePhasesWorkspace';
 import ExpandableBox from '../ExpandableBox';
 import WordRichEditor from '../WordRichEditor';
 
+const SAFE_COVER_PATTERN = /^(\/assets\/|https:\/\/).+/;
+
+async function compressCoverFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onerror = () => reject(new Error('El archivo seleccionado no es una imagen válida.'));
+      img.onload = () => {
+        const maxWidth = 960;
+        const maxHeight = 600;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxWidth || height > maxHeight) {
+          const ratio = Math.min(maxWidth / width, maxHeight / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('No se pudo procesar la imagen.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 interface TeacherActiveCoursesSectionProps {
   activeCourses: CampusCourse[];
   actorProfile: CampusUserProfile;
   defaultInstructorName: string;
-  isTestMode: boolean;
   busy: boolean;
   onCreateActiveCourse: (payload: CourseFormPayload) => Promise<void>;
   onUpdateCourse: (course: CampusCourse, payload: CourseFormPayload) => Promise<void>;
@@ -47,7 +89,6 @@ export default function TeacherActiveCoursesSection({
   activeCourses,
   actorProfile,
   defaultInstructorName,
-  isTestMode,
   busy,
   onCreateActiveCourse,
   onUpdateCourse,
@@ -60,6 +101,126 @@ export default function TeacherActiveCoursesSection({
   const [showNewCourse, setShowNewCourse] = useState(false);
   const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [editingCoverCourse, setEditingCoverCourse] = useState<CampusCourse | null>(null);
+  const [coverDraft, setCoverDraft] = useState('');
+  const [customUrlInput, setCustomUrlInput] = useState('');
+  const [coverError, setCoverError] = useState('');
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [savingCover, setSavingCover] = useState(false);
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openCoverEditor = (course: CampusCourse) => {
+    setEditingCoverCourse(course);
+    setCoverDraft(course.coverImage);
+    setCustomUrlInput(course.coverImage.startsWith('https://') ? course.coverImage : '');
+    setCoverError('');
+  };
+
+  const closeCoverEditor = () => {
+    if (savingCover || uploadingCover) return;
+    setEditingCoverCourse(null);
+    setCoverDraft('');
+    setCustomUrlInput('');
+    setCoverError('');
+  };
+
+  const handleCoverFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+      setCoverError('Selecciona una imagen en formato JPG, PNG o WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setCoverError('La imagen debe pesar menos de 5 MB.');
+      return;
+    }
+    setUploadingCover(true);
+    setCoverError('');
+    try {
+      const compressedDataUrl = await compressCoverFile(file);
+      const result = await uploadCourseCoverImage(compressedDataUrl);
+      if (result.error || !result.url) {
+        setCoverError(result.error || 'No se pudo subir la imagen.');
+      } else {
+        setCoverDraft(result.url);
+        setCustomUrlInput('');
+      }
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleApplyCustomUrl = () => {
+    const trimmed = customUrlInput.trim();
+    if (!trimmed) {
+      setCoverError('Ingresa un enlace HTTPS válido.');
+      return;
+    }
+    if (!/^https:\/\/[^\s"'<>]+$/.test(trimmed)) {
+      setCoverError('El enlace debe comenzar por https:// y no contener espacios.');
+      return;
+    }
+    if (trimmed.length > BLUEPRINT_LIMITS.coverImageMax) {
+      setCoverError(`El enlace no puede superar los ${BLUEPRINT_LIMITS.coverImageMax} caracteres.`);
+      return;
+    }
+    setCoverError('');
+    setCoverDraft(trimmed);
+  };
+
+  const handleSaveCoverImage = async () => {
+    if (!editingCoverCourse) return;
+    const typedUrl = customUrlInput.trim();
+    if (typedUrl && typedUrl !== coverDraft) {
+      if (!/^https:\/\/[^\s"'<>]+$/.test(typedUrl)) {
+        setCoverError('El enlace debe comenzar por https:// y no contener espacios.');
+        return;
+      }
+      if (typedUrl.length > BLUEPRINT_LIMITS.coverImageMax) {
+        setCoverError(`El enlace no puede superar los ${BLUEPRINT_LIMITS.coverImageMax} caracteres.`);
+        return;
+      }
+    }
+
+    const nextCover = (typedUrl || coverDraft).trim();
+    const isValidRemoteOrAsset =
+      SAFE_COVER_PATTERN.test(nextCover) && nextCover.length <= BLUEPRINT_LIMITS.coverImageMax;
+
+    if (!isValidRemoteOrAsset) {
+      setCoverError(
+        'Selecciona una portada de la galería, sube una imagen o ingresa un enlace HTTPS válido.'
+      );
+      return;
+    }
+
+    setSavingCover(true);
+    setCoverError('');
+    try {
+      await onUpdateCourse(editingCoverCourse, {
+        title: editingCoverCourse.title,
+        category: editingCoverCourse.category,
+        level: editingCoverCourse.level,
+        duration: editingCoverCourse.duration,
+        instructorName: editingCoverCourse.instructorName,
+        priceLabel: editingCoverCourse.priceLabel,
+        summary: editingCoverCourse.summary,
+        description: editingCoverCourse.description,
+        coverImage: nextCover,
+        isPublished: true,
+        startDate: editingCoverCourse.startDate ?? '',
+        endDate: editingCoverCourse.endDate ?? '',
+      });
+      setEditingCoverCourse(null);
+      setCoverDraft('');
+      setCustomUrlInput('');
+    } finally {
+      setSavingCover(false);
+    }
+  };
 
   const [newCourseForm, setNewCourseForm] = useState<CourseFormPayload>({
     title: '',
@@ -103,7 +264,6 @@ export default function TeacherActiveCoursesSection({
         course={enteredCourse}
         profile={actorProfile}
         canEdit={true}
-        isTestMode={isTestMode}
         onBack={() => setEnteredCourseId(null)}
         onCourseUpdated={onUpdateCourse}
         onMoveCourseToTemplates={onMoveCourseToTemplates}
@@ -321,12 +481,22 @@ export default function TeacherActiveCoursesSection({
                 className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between hover:border-sky-300 transition-colors"
               >
                 <div>
-                  <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                  <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden group">
                     <CourseCoverImage
                       src={course.coverImage}
                       alt={course.title}
                       className="w-full h-full object-cover"
                     />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openCoverEditor(course)}
+                      aria-label={`Cambiar imagen de ${course.title}`}
+                      className="absolute top-2.5 right-2.5 min-h-[34px] px-2.5 py-1.5 rounded-lg bg-blue-950/85 hover:bg-blue-950 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm backdrop-blur-xs transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                      <span>Cambiar imagen</span>
+                    </button>
                   </div>
                   <div className="px-4 pt-4 pb-2">
                     <h3 className="text-sm sm:text-base font-bold text-blue-950 leading-snug">
@@ -397,6 +567,205 @@ export default function TeacherActiveCoursesSection({
         </ExpandableBox>
       )}
       </div>
+
+      {/* Course Cover Image Editor Modal */}
+      {editingCoverCourse && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-course-cover-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-blue-950/60 backdrop-blur-xs"
+          onClick={closeCoverEditor}
+        >
+          <div
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl border border-slate-200 shadow-2xl p-5 sm:p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="edit-course-cover-title"
+                    className="text-base font-bold text-blue-950 truncate"
+                  >
+                    Modificar imagen del curso
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">{editingCoverCourse.title}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeCoverEditor}
+                disabled={savingCover || uploadingCover}
+                aria-label="Cerrar editor de imagen"
+                className="min-w-[34px] min-h-[34px] rounded-lg text-slate-500 hover:bg-slate-100 hover:text-blue-950 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Live Preview */}
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-700">Vista previa</p>
+              <div className="aspect-[16/10] w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <CourseCoverImage
+                  src={coverDraft}
+                  alt={editingCoverCourse.title}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </div>
+
+            {coverError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800"
+              >
+                {coverError}
+              </div>
+            )}
+
+            {/* Upload from Device */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">Subir desde tu equipo</p>
+              <input
+                ref={coverFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void handleCoverFileSelected(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingCover || savingCover}
+                onClick={() => coverFileInputRef.current?.click()}
+                className="w-full min-h-[42px] px-4 py-2 rounded-lg border border-dashed border-sky-400 bg-sky-50/60 hover:bg-sky-50 disabled:opacity-60 text-blue-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                {uploadingCover ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-700" />
+                    <span>Procesando imagen...</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-4 h-4 text-sky-700" />
+                    <span>Seleccionar archivo JPG, PNG o WebP</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* External HTTPS URL */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="course-cover-url-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                O pegar enlace de imagen (HTTPS)
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="course-cover-url-input"
+                    type="url"
+                    maxLength={BLUEPRINT_LIMITS.coverImageMax}
+                    value={customUrlInput}
+                    onChange={(e) => setCustomUrlInput(e.target.value)}
+                    placeholder="https://ejemplo.com/portada-curso.jpg"
+                    className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-slate-300 text-xs sm:text-sm text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyCustomUrl}
+                  disabled={uploadingCover || savingCover}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-blue-950 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Vista previa
+                </button>
+              </div>
+            </div>
+
+            {/* Institutional Gallery */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">Portadas institucionales</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {CAMPUS_COVER_OPTIONS.map((opt) => {
+                  const selected = coverDraft === opt.path;
+                  return (
+                    <button
+                      key={opt.path}
+                      type="button"
+                      onClick={() => {
+                        setCoverDraft(opt.path);
+                        setCustomUrlInput('');
+                        setCoverError('');
+                      }}
+                      className={`group relative rounded-lg overflow-hidden border-2 text-left transition-all cursor-pointer ${
+                        selected
+                          ? 'border-sky-600 ring-2 ring-sky-200'
+                          : 'border-slate-200 hover:border-sky-300'
+                      }`}
+                    >
+                      <div className="aspect-[16/10] bg-slate-100 overflow-hidden">
+                        <CourseCoverImage
+                          src={opt.path}
+                          alt={opt.label}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="px-2 py-1.5 bg-white">
+                        <p className="text-[11px] font-semibold text-blue-950 truncate">
+                          {opt.label}
+                        </p>
+                      </div>
+                      {selected && (
+                        <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center shadow">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={closeCoverEditor}
+                disabled={savingCover || uploadingCover}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={savingCover || uploadingCover || busy}
+                onClick={() => void handleSaveCoverImage()}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {savingCover ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                    <span>Guardando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4 text-sky-300" />
+                    <span>Guardar imagen</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

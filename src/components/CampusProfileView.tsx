@@ -2,18 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Save } from 'lucide-react';
 import { isValidPhone, normalizePhone } from '../campus/firebase';
 import { updateOwnUserPhone } from '../campus/firestoreCampus';
-import { updateTestPhone, type TestModeRole } from '../campus/testMode';
 import { BLUEPRINT_LIMITS, type CampusUserProfile } from '../campus/types';
+import { EditorialBanner } from './CampusVisuals';
 
 interface CampusProfileViewProps {
   profile: CampusUserProfile;
-  testModeRole?: TestModeRole | null;
   onProfileUpdated: () => Promise<void>;
 }
 
 export default function CampusProfileView({
   profile,
-  testModeRole = null,
   onProfileUpdated,
 }: CampusProfileViewProps) {
   const [phone, setPhone] = useState(profile.phone);
@@ -37,11 +35,7 @@ export default function CampusProfileView({
     setErrorMsg('');
     setSavedNotice(false);
     try {
-      if (testModeRole) {
-        updateTestPhone(testModeRole, phone);
-      } else {
-        await updateOwnUserPhone(profile.uid, phone);
-      }
+      await updateOwnUserPhone(profile.uid, phone);
       await onProfileUpdated();
       setSavedNotice(true);
     } catch {
@@ -52,7 +46,18 @@ export default function CampusProfileView({
   };
 
   return (
-    <div className="max-w-xl">
+    <div className="max-w-2xl space-y-6">
+      <EditorialBanner variant="welcome" className="p-5 sm:p-6">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold text-sky-300">
+            Perfil institucional · C.C. {profile.cedula}
+          </p>
+          <h2 className="text-lg sm:text-xl font-extrabold tracking-tight truncate mt-0.5">
+            {profile.displayName}
+          </h2>
+        </div>
+      </EditorialBanner>
+
       <form onSubmit={handleSubmit} className="space-y-5">
         {errorMsg && (
           <div

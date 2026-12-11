@@ -26,12 +26,6 @@ import {
   getOrCreateUserProfile,
 } from './firestoreCampus';
 import { syncUserToSql } from './sqlSync';
-import {
-  getSavedTestModeRole,
-  getTestProfile,
-  setSavedTestModeRole,
-  type TestModeRole,
-} from './testMode';
 import { BLUEPRINT_LIMITS, type CampusUserProfile } from './types';
 
 export interface RegisterCampusPayload {
@@ -54,15 +48,12 @@ interface CampusAuthContextValue {
   isAdmin: boolean;
   isTeacher: boolean;
   isApproved: boolean;
-  isTestMode: boolean;
-  testModeRole: TestModeRole | null;
   signingIn: boolean;
   authError: string;
   registrationSuccess: string;
   emailPasswordDisabled: boolean;
   signInWithCedula: (cedula: string, password: string) => Promise<void>;
   registerWithCedula: (payload: RegisterCampusPayload) => Promise<void>;
-  enterTestMode: (role: TestModeRole) => void;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   clearAuthMessages: () => void;
@@ -82,8 +73,6 @@ export function CampusAuthProvider({ children }: { children: React.ReactNode }) 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<CampusUserProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [testModeRole, setTestModeRole] = useState<TestModeRole | null>(() => getSavedTestModeRole());
-  const [testProfileVersion, setTestProfileVersion] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
   const [registrationSuccess, setRegistrationSuccess] = useState('');
@@ -364,36 +353,19 @@ export function CampusAuthProvider({ children }: { children: React.ReactNode }) 
     [signingIn, syncUserSession]
   );
 
-  const enterTestMode = useCallback((role: TestModeRole) => {
-    setAuthError('');
-    setRegistrationSuccess('');
-    setEmailPasswordDisabled(false);
-    setSavedTestModeRole(role);
-    setTestModeRole(role);
-    setAuthReady(true);
-  }, []);
-
   const logout = useCallback(async () => {
     setAuthError('');
     setRegistrationSuccess('');
     setEmailPasswordDisabled(false);
-    if (testModeRole) {
-      setSavedTestModeRole(null);
-      setTestModeRole(null);
-    }
     if (auth.currentUser) {
       await signOut(auth);
     }
-  }, [testModeRole]);
+  }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (testModeRole) {
-      setTestProfileVersion((v) => v + 1);
-      return;
-    }
     if (!auth.currentUser) return;
     await syncUserSession(auth.currentUser);
-  }, [syncUserSession, testModeRole]);
+  }, [syncUserSession]);
 
   const clearAuthMessages = useCallback(() => {
     setAuthError('');
@@ -401,35 +373,24 @@ export function CampusAuthProvider({ children }: { children: React.ReactNode }) 
     setEmailPasswordDisabled(false);
   }, []);
 
-  const isTestMode = Boolean(testModeRole && !firebaseUser);
-  void testProfileVersion;
-  const effectiveProfile = isTestMode && testModeRole ? getTestProfile(testModeRole) : profile;
-  const effectiveIsAdmin = isTestMode ? false : isAdmin;
-  const isTeacher = Boolean(
-    (isTestMode && testModeRole === 'teacher') || effectiveProfile?.role === 'teacher'
-  );
-  const isApproved = Boolean(
-    isTestMode || effectiveIsAdmin || effectiveProfile?.accountStatus === 'approved'
-  );
+  const isTeacher = Boolean(profile?.role === 'teacher');
+  const isApproved = Boolean(isAdmin || profile?.accountStatus === 'approved');
 
   return (
     <CampusAuthContext.Provider
       value={{
         authReady,
         firebaseUser,
-        profile: effectiveProfile,
-        isAdmin: effectiveIsAdmin,
+        profile,
+        isAdmin,
         isTeacher,
         isApproved,
-        isTestMode,
-        testModeRole: isTestMode ? testModeRole : null,
         signingIn,
         authError,
         registrationSuccess,
         emailPasswordDisabled,
         signInWithCedula,
         registerWithCedula,
-        enterTestMode,
         logout,
         refreshProfile,
         clearAuthMessages,

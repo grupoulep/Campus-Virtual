@@ -9,7 +9,7 @@ El proyecto incluye un flujo de **GitHub Actions** (`.github/workflows/deploy.ym
 1. Sube este proyecto a tu repositorio de GitHub (`main` o `master`).
 2. En GitHub, ve a **Settings → Pages**.
 3. En **Build and deployment → Source**, selecciona **GitHub Actions**.
-4. Si usarás el dominio personalizado configurado en `public/CNAME` (`fundacionulep.fun`), verifica los registros DNS en tu proveedor. Si prefieres publicar bajo `https://<tu-usuario>.github.io/<tu-repositorio>/`, elimina el archivo `public/CNAME`.
+4. El sitio funcionará de inmediato en `https://<tu-usuario>.github.io/<tu-repositorio>/`. Si además deseas usar un dominio personalizado (por ejemplo, `fundacionulep.fun`), configúralo directamente en **Settings → Pages → Custom domain** (el workflow generará el archivo `CNAME` automáticamente).
 5. Haz `push` a `main` o ejecuta manualmente el workflow **Deploy Fundación ULEP to GitHub Pages** en la pestaña **Actions**.
 
 ### Conectar el backend API/SQL (opcional)
