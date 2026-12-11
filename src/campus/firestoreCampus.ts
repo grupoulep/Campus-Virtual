@@ -1748,3 +1748,49 @@ export async function deleteCoursePanelEntry(courseId: string, entryId: string):
   }
 }
 
+export interface SharedApiConfig {
+  apiBaseUrl: string;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAt: Date | null;
+}
+
+export async function fetchSharedApiConfig(): Promise<SharedApiConfig | null> {
+  try {
+    const snap = await getDoc(doc(db, 'campus_settings', 'api_config'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      apiBaseUrl: typeof data.apiBaseUrl === 'string' ? data.apiBaseUrl.trim().slice(0, 240) : '',
+      updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : '',
+      updatedByName: typeof data.updatedByName === 'string' ? data.updatedByName : '',
+      updatedAt: toDate(data.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSharedApiConfig(params: {
+  apiBaseUrl: string;
+  updatedByUid: string;
+  updatedByName: string;
+}): Promise<void> {
+  const path = 'campus_settings/api_config';
+  const cleanUrl = params.apiBaseUrl.trim().slice(0, 240);
+  if (cleanUrl && !/^https:\/\/.+/.test(cleanUrl)) {
+    throw new Error('La URL del servidor API debe comenzar con https://');
+  }
+  try {
+    await setDoc(doc(db, 'campus_settings', 'api_config'), {
+      apiBaseUrl: cleanUrl,
+      updatedByUid: params.updatedByUid.slice(0, 128),
+      updatedByName: (params.updatedByName.trim() || 'Administrador').slice(0, 160),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+

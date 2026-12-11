@@ -21,8 +21,10 @@ import {
   normalizePhone,
   PRIMARY_ADMIN_CEDULA,
 } from './firebase';
+import { setRuntimeApiBaseUrl } from './apiBase';
 import {
   checkIsAdminUser,
+  fetchSharedApiConfig,
   getOrCreateUserProfile,
 } from './firestoreCampus';
 import { syncUserToSql } from './sqlSync';
@@ -102,6 +104,12 @@ export function CampusAuthProvider({ children }: { children: React.ReactNode }) 
     try {
       const adminFlag = await checkIsAdminUser(user);
       const userProfile = await getOrCreateUserProfile(user, adminFlag);
+      if (adminFlag || userProfile.accountStatus === 'approved') {
+        const sharedApi = await fetchSharedApiConfig();
+        if (sharedApi) {
+          setRuntimeApiBaseUrl(sharedApi.apiBaseUrl);
+        }
+      }
       syncUserToSql(userProfile);
       setFirebaseUser(user);
       setIsAdmin(adminFlag);

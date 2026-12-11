@@ -12,11 +12,12 @@ El proyecto incluye un flujo de **GitHub Actions** (`.github/workflows/deploy.ym
 4. El sitio funcionará de inmediato en `https://<tu-usuario>.github.io/<tu-repositorio>/`. Si además deseas usar un dominio personalizado (por ejemplo, `fundacionulep.fun`), configúralo directamente en **Settings → Pages → Custom domain** (el workflow generará el archivo `CNAME` automáticamente).
 5. Haz `push` a `main` o ejecuta manualmente el workflow **Deploy Fundación ULEP to GitHub Pages** en la pestaña **Actions**.
 
-### Conectar el backend API/SQL (opcional)
+### Conectar el backend API/SQL
 
-GitHub Pages aloja archivos estáticos (Firebase Auth y Firestore funcionan directamente desde el navegador). Si además despliegas el servidor Express/Cloud SQL en un servicio externo (por ejemplo, Cloud Run), puedes enlazarlo creando la variable de repositorio en **Settings → Secrets and variables → Actions → Variables**:
+GitHub Pages aloja archivos estáticos (Firebase Auth y Firestore funcionan directamente desde el navegador). El servidor API Express/Cloud SQL (`server.ts`) queda enlazado de dos formas:
 
-- `VITE_API_BASE_URL`: URL HTTPS pública del servidor API (por ejemplo, `https://tu-servicio.run.app`).
+1. **Automático / en vivo desde el panel**: Publica el servidor en Cloud Run (o en otro hosting Node HTTPS como Render/Railway) y, si usas una URL distinta a la predeterminada, pégala en el panel de administración (**Almacenamiento SQL y estado de conexión → Conexión del servidor API**) y pulsa **Probar y conectar API**.
+2. **Variable de GitHub Actions (opcional)**: También puedes definir `VITE_API_BASE_URL` en **Settings → Secrets and variables → Actions → Variables** con la URL HTTPS pública del servidor API.
 
 ### Comandos locales
 

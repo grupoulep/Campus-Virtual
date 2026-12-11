@@ -501,6 +501,28 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: CampusApiConfig (shared API server URL for static deployments)
+    function isValidCampusApiConfig(data) {
+      return data.keys().hasAll([
+          'apiBaseUrl',
+          'updatedByUid',
+          'updatedByName',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'apiBaseUrl',
+          'updatedByUid',
+          'updatedByName',
+          'updatedAt'
+        ])
+        && data.apiBaseUrl is string && data.apiBaseUrl.size() <= 240
+        && data.apiBaseUrl.matches('^(|https://.+)$')
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
     // Admins RBAC table (read own entry only, no client writes)
     match /admins/{uid} {
       allow get: if isValidId(uid) && isCampusAccount() && request.auth.uid == uid;
@@ -932,6 +954,35 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && isStaff();
       allow update, delete: if false;
+    }
+
+    // Shared Campus API Configuration (read by approved users, managed strictly by admins)
+    match /campus_settings/{settingId} {
+      allow get: if isValidId(settingId)
+        && settingId == 'api_config'
+        && isApprovedCampusUser();
+      allow list: if false;
+      allow create: if isCampusAccount()
+        && isValidId(settingId)
+        && settingId == 'api_config'
+        && isValidCampusApiConfig(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isCampusAccount()
+        && isValidId(settingId)
+        && settingId == 'api_config'
+        && isValidCampusApiConfig(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'apiBaseUrl',
+          'updatedByUid',
+          'updatedByName',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isValidId(settingId)
+        && settingId == 'api_config'
+        && isAdmin();
     }
   }
 }

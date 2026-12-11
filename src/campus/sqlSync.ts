@@ -1,4 +1,4 @@
-import { isJsonResponse, resolveApiUrl } from './apiBase';
+import { getApiBaseUrl, isJsonResponse, resolveApiUrl, resolveUploadedAssetUrl } from './apiBase';
 import { reportPlatformError } from './errorTracker';
 import { auth } from './firebase';
 import type {
@@ -211,11 +211,13 @@ export async function fetchSqlCapacityState(): Promise<SqlCapacityState> {
 export async function fetchSqlSystemStatus(): Promise<SqlSystemStatus> {
   const response = await authFetch('/api/sql/status', { method: 'GET' });
   if (!isJsonResponse(response)) {
+    const activeBase = getApiBaseUrl();
     return {
       connected: false,
       checkedAtIso: new Date().toISOString(),
-      error:
-        'El sitio se ejecuta en modo estático (GitHub Pages) sin servidor API SQL configurado en VITE_API_BASE_URL.',
+      error: activeBase
+        ? `El servidor API configurado (${activeBase}) no respondió con datos SQL (HTTP ${response.status}). Verifica que esté publicado y activo.`
+        : 'El sitio se ejecuta en modo estático (GitHub Pages) sin un servidor API SQL activo conectado.',
     };
   }
   const payload = (await response.json()) as SqlSystemStatus;
@@ -256,7 +258,7 @@ export async function uploadCourseCoverImage(
     if (!response.ok || !payload.url) {
       return { error: payload.error || 'No se pudo subir la imagen del curso.' };
     }
-    return { url: payload.url };
+    return { url: resolveUploadedAssetUrl(payload.url) };
   } catch {
     return { error: 'Error de conexión al subir la imagen del curso.' };
   }

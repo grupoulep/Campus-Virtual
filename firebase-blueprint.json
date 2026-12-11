@@ -532,6 +532,40 @@
         "attachmentUrl",
         "createdAt"
       ]
+    },
+    "CampusApiConfig": {
+      "title": "CampusApiConfig",
+      "description": "Configuración compartida del servidor API HTTPS para despliegues estáticos (GitHub Pages).",
+      "type": "object",
+      "properties": {
+        "apiBaseUrl": {
+          "type": "string",
+          "description": "URL HTTPS pública del servidor API (o vacío para usar el mismo origen).",
+          "maxLength": 240,
+          "pattern": "^(|https://.+)$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "apiBaseUrl",
+        "updatedByUid",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -570,6 +604,10 @@
     "/campus_teacher_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/TeacherAuditLog" },
       "description": "Bitácora inmutable de auditoría del panel docente con IP, dispositivo y fecha/hora (solo lectura y creación por staff)."
+    },
+    "/campus_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CampusApiConfig" },
+      "description": "Configuración del servidor API del campus (lectura para usuarios aprobados, escritura exclusiva de administradores)."
     }
   }
 }

@@ -39,7 +39,7 @@ export default defineConfig(({ command }) => {
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "img-src 'self' https: data: blob:",
             "font-src 'self' https://fonts.gstatic.com data:",
-            `connect-src 'self'${apiConnectOrigin} https://*.googleapis.com wss://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.gstatic.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
+            `connect-src 'self'${apiConnectOrigin} https://*.run.app https://*.fundacionulep.fun https://*.onrender.com https://*.up.railway.app https://*.googleapis.com wss://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.gstatic.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
             "frame-src 'self' https://fluted-graph-72ts5.firebaseapp.com https://accounts.google.com https://apis.google.com",
             "base-uri 'self'",
             "object-src 'none'",

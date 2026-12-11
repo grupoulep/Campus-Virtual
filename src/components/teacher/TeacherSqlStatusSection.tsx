@@ -5,9 +5,12 @@ import {
   Bug,
   CheckCircle2,
   Database,
+  Globe,
   HardDrive,
+  Link2,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldCheck,
   Trash2,
@@ -15,7 +18,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { isJsonResponse, resolveApiUrl } from '../../campus/apiBase';
+import {
+  DEFAULT_CLOUD_RUN_API_URL,
+  getApiConnectionInfo,
+  isJsonResponse,
+  isStaticHostingEnvironment,
+  resolveApiUrl,
+  setRuntimeApiBaseUrl,
+  testApiConnection,
+} from '../../campus/apiBase';
+import { useCampusAuth } from '../../campus/CampusAuthContext';
 import {
   clearPlatformErrors,
   listPlatformErrors,
@@ -24,6 +36,7 @@ import {
   type PlatformErrorEntry,
 } from '../../campus/errorTracker';
 import { auth, db } from '../../campus/firebase';
+import { saveSharedApiConfig } from '../../campus/firestoreCampus';
 import { fetchSqlSystemStatus, type SqlSystemStatus } from '../../campus/sqlSync';
 
 interface ServiceCheckState {
@@ -79,11 +92,20 @@ const ERROR_CATEGORY_LABELS: Record<PlatformErrorCategory, string> = {
 };
 
 export default function TeacherSqlStatusSection() {
+  const { isAdmin, firebaseUser, profile } = useCampusAuth();
   const [loading, setLoading] = useState(true);
   const [sqlStatus, setSqlStatus] = useState<SqlSystemStatus | null>(null);
   const [firestoreCheck, setFirestoreCheck] = useState<ServiceCheckState | null>(null);
   const [authCheck, setAuthCheck] = useState<ServiceCheckState | null>(null);
   const [apiCheck, setApiCheck] = useState<ServiceCheckState | null>(null);
+  const [apiConnInfo, setApiConnInfo] = useState(() => getApiConnectionInfo());
+  const [apiUrlInput, setApiUrlInput] = useState(
+    () => getApiConnectionInfo().baseUrl || DEFAULT_CLOUD_RUN_API_URL
+  );
+  const [savingApi, setSavingApi] = useState(false);
+  const [apiFeedback, setApiFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(
+    null
+  );
   const [platformErrors, setPlatformErrors] = useState<PlatformErrorEntry[]>(() =>
     listPlatformErrors()
   );
@@ -100,6 +122,8 @@ export default function TeacherSqlStatusSection() {
 
   const runDiagnostics = useCallback(async () => {
     setLoading(true);
+    const currentApiInfo = getApiConnectionInfo();
+    setApiConnInfo(currentApiInfo);
     try {
       // 1. Firebase Auth session check
       const currentUser = auth.currentUser;
@@ -111,27 +135,34 @@ export default function TeacherSqlStatusSection() {
           : 'Sin sesión activa',
       });
 
-      // 2. Express API check (/api/client-meta)
+      // 2. Express API check (/api/health -> fallback /api/client-meta)
       const apiStart = Date.now();
       try {
-        const res = await fetch(resolveApiUrl('/api/client-meta'));
+        let res = await fetch(resolveApiUrl('/api/health'), { cache: 'no-store' });
+        if (!res.ok || !isJsonResponse(res)) {
+          res = await fetch(resolveApiUrl('/api/client-meta'), { cache: 'no-store' });
+        }
         const apiLatency = Math.max(1, Date.now() - apiStart);
         const isValidApi = res.ok && isJsonResponse(res);
         setApiCheck({
           active: isValidApi,
           label: 'Servidor API de la plataforma',
           detail: isValidApi
-            ? 'Express respondiendo en el puerto activo'
-            : !isJsonResponse(res)
-            ? 'Despliegue estático (GitHub Pages sin VITE_API_BASE_URL)'
-            : `HTTP ${res.status}`,
+            ? currentApiInfo.baseUrl
+              ? `Conectado a ${currentApiInfo.baseUrl}`
+              : 'Express respondiendo en el mismo servidor (/api)'
+            : currentApiInfo.baseUrl
+            ? `Sin respuesta JSON en ${currentApiInfo.baseUrl} (HTTP ${res.status})`
+            : 'Despliegue estático sin servidor API conectado',
           latencyMs: apiLatency,
         });
       } catch {
         setApiCheck({
           active: false,
           label: 'Servidor API de la plataforma',
-          detail: 'No responde el servidor backend',
+          detail: currentApiInfo.baseUrl
+            ? `No se pudo alcanzar ${currentApiInfo.baseUrl}`
+            : 'No responde el servidor backend',
         });
       }
 
@@ -195,6 +226,75 @@ export default function TeacherSqlStatusSection() {
   useEffect(() => {
     void runDiagnostics();
   }, [runDiagnostics]);
+
+  const handleConnectApi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !firebaseUser) return;
+    setSavingApi(true);
+    setApiFeedback(null);
+    try {
+      const check = await testApiConnection(apiUrlInput);
+      if (!check.ok) {
+        setApiFeedback({ type: 'error', text: check.detail });
+        return;
+      }
+      await saveSharedApiConfig({
+        apiBaseUrl: check.normalizedUrl,
+        updatedByUid: firebaseUser.uid,
+        updatedByName: profile?.displayName || 'Administrador',
+      });
+      setRuntimeApiBaseUrl(check.normalizedUrl);
+      setApiUrlInput(check.normalizedUrl);
+      setApiFeedback({
+        type: 'ok',
+        text: `API conectada y guardada para todo el campus (${check.latencyMs} ms).`,
+      });
+      await runDiagnostics();
+    } catch (err) {
+      setApiFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No fue posible guardar la configuración del servidor API.',
+      });
+    } finally {
+      setSavingApi(false);
+    }
+  };
+
+  const handleResetApi = async () => {
+    if (!isAdmin || !firebaseUser) return;
+    setSavingApi(true);
+    setApiFeedback(null);
+    try {
+      await saveSharedApiConfig({
+        apiBaseUrl: '',
+        updatedByUid: firebaseUser.uid,
+        updatedByName: profile?.displayName || 'Administrador',
+      });
+      setRuntimeApiBaseUrl('');
+      const nextInfo = getApiConnectionInfo();
+      setApiUrlInput(nextInfo.baseUrl || DEFAULT_CLOUD_RUN_API_URL);
+      setApiFeedback({
+        type: 'ok',
+        text: isStaticHostingEnvironment()
+          ? 'Se restableció la URL predeterminada del servidor API.'
+          : 'Se restableció la conexión al mismo servidor (/api).',
+      });
+      await runDiagnostics();
+    } catch (err) {
+      setApiFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'No fue posible restablecer la configuración de la API.',
+      });
+    } finally {
+      setSavingApi(false);
+    }
+  };
 
   const allConnected = Boolean(
     sqlStatus?.connected && firestoreCheck?.active && authCheck?.active && apiCheck?.active
@@ -300,6 +400,79 @@ export default function TeacherSqlStatusSection() {
           </p>
         </div>
       </div>
+
+      {/* Live API Connection Configuration Card */}
+      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Globe className="w-4 h-4 text-sky-600" />
+            <div>
+              <h3 className="text-sm font-bold text-blue-950">Conexión del servidor API</h3>
+              <p className="text-xs text-slate-500">
+                Enlaza la interfaz (por ejemplo en GitHub Pages) con el servidor Express y Cloud SQL.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono text-slate-600 break-all">
+            {apiConnInfo.baseUrl ? apiConnInfo.baseUrl : 'Mismo origen (/api)'}
+          </span>
+        </div>
+
+        {isAdmin && (
+          <form onSubmit={(e) => void handleConnectApi(e)} className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={apiUrlInput}
+                  onChange={(e) => setApiUrlInput(e.target.value)}
+                  placeholder="https://tu-servidor-api.run.app"
+                  className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingApi}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+              >
+                {savingApi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Wifi className="w-3.5 h-3.5" />
+                )}
+                <span>{savingApi ? 'Probando...' : 'Probar y conectar API'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingApi}
+                onClick={() => void handleResetApi()}
+                className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restablecer</span>
+              </button>
+            </div>
+
+            {apiFeedback && (
+              <div
+                className={`rounded-lg px-3.5 py-2.5 text-xs border flex items-start gap-2 ${
+                  apiFeedback.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                {apiFeedback.type === 'ok' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                )}
+                <span>{apiFeedback.text}</span>
+              </div>
+            )}
+          </form>
+        )}
+      </section>
 
       {/* Storage & Connection Limits Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

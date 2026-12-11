@@ -31,7 +31,7 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const PRIMARY_ADMIN_EMAIL = '902050377@campus.fundacionulep.fun';
 const COURSE_COVER_UPLOAD_DIR = path.resolve(__dirname, 'public', 'assets', 'uploads');
 const MAX_COVER_UPLOAD_BYTES = 2 * 1024 * 1024;
@@ -105,16 +105,20 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '5mb' }));
 
-  const configuredCorsOrigin = (process.env.CORS_ALLOWED_ORIGIN || '').trim();
+  const configuredCorsOrigins = (process.env.CORS_ALLOWED_ORIGIN || '')
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
   const isAllowedOrigin = (origin: string): boolean => {
+    const normalized = origin.trim().replace(/\/+$/, '');
     if (
-      origin === 'https://fundacionulep.fun' ||
-      origin === 'https://www.fundacionulep.fun' ||
-      /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(origin)
+      normalized === 'https://fundacionulep.fun' ||
+      normalized === 'https://www.fundacionulep.fun' ||
+      /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(normalized)
     ) {
       return true;
     }
-    return Boolean(configuredCorsOrigin && origin === configuredCorsOrigin);
+    return configuredCorsOrigins.includes(normalized);
   };
 
   app.use('/api', (req, res, next) => {
@@ -132,8 +136,20 @@ async function startServer() {
     next();
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'fundacion-ulep-api',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.use(
     '/assets/uploads',
+    (_req, res, next) => {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      next();
+    },
     express.static(COURSE_COVER_UPLOAD_DIR, {
       maxAge: '7d',
       dotfiles: 'deny',
@@ -664,8 +680,11 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'Endpoint API no encontrado.' });
+    });
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use((_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
