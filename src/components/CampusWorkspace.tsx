@@ -79,7 +79,7 @@ export default function CampusWorkspace({
   const isStaff = isAdmin || isTeacher;
 
   const [section, setSection] = useState<CampusSection>(() =>
-    isStaff ? 'teacher-dashboard' : 'dashboard'
+    isStaff ? 'teacher-dashboard' : 'catalog'
   );
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [courses, setCourses] = useState<CampusCourse[]>([]);
@@ -381,8 +381,8 @@ export default function CampusWorkspace({
         return isTeacherSection(item.id) && allowedTeacherPanels.includes(item.id);
       })
     : [
-        { id: 'dashboard', label: 'Panel principal', icon: LayoutDashboard },
         { id: 'catalog', label: 'Curso', icon: BookOpen, count: enrollments.length },
+        { id: 'dashboard', label: 'Panel principal', icon: LayoutDashboard },
         { id: 'profile', label: 'Mi perfil', icon: User },
       ];
 
@@ -410,7 +410,7 @@ export default function CampusWorkspace({
       <div className="px-5 py-5 border-b border-blue-900 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => navigateTo(isStaff ? defaultAllowedTeacherSection : 'dashboard')}
+          onClick={() => navigateTo(isStaff ? defaultAllowedTeacherSection : 'catalog')}
           className="flex items-center gap-2.5 text-left cursor-pointer"
         >
           <img
