@@ -1,3 +1,5 @@
+import { isJsonResponse, resolveApiUrl } from './apiBase';
+
 export interface ClientAuditMeta {
   ipAddress: string;
   deviceInfo: string;
@@ -45,9 +47,9 @@ export function getLocalDeviceInfo(): string {
 async function resolveClientIp(): Promise<string> {
   if (cachedIp) return cachedIp;
   if (!ipFetchPromise) {
-    ipFetchPromise = fetch('/api/client-meta', { credentials: 'same-origin' })
+    ipFetchPromise = fetch(resolveApiUrl('/api/client-meta'))
       .then(async (res) => {
-        if (!res.ok) throw new Error('meta_unavailable');
+        if (!res.ok || !isJsonResponse(res)) throw new Error('meta_unavailable');
         const data = (await res.json()) as { ipAddress?: string };
         const ip = (data.ipAddress || '').trim();
         cachedIp = ip || '127.0.0.1';

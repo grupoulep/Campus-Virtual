@@ -8,7 +8,21 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export default defineConfig(({ command }) => {
-  const base = command === 'build' ? './' : '/';
+  const configuredBase = (process.env.VITE_BASE_PATH || '').trim();
+  const base = command === 'build' ? configuredBase || './' : '/';
+
+  let apiConnectOrigin = '';
+  const rawApiBase = (process.env.VITE_API_BASE_URL || '').trim();
+  if (rawApiBase) {
+    try {
+      const parsed = new URL(rawApiBase);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        apiConnectOrigin = ` ${parsed.origin}`;
+      }
+    } catch {
+      // Ignore invalid VITE_API_BASE_URL
+    }
+  }
 
   return {
     base,
@@ -25,7 +39,7 @@ export default defineConfig(({ command }) => {
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
             "img-src 'self' https: data:",
             "font-src 'self' https://fonts.gstatic.com data:",
-            "connect-src 'self' https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com",
+            `connect-src 'self'${apiConnectOrigin} https://*.googleapis.com https://apis.google.com https://accounts.google.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com`,
             "frame-src 'self' https://fluted-graph-72ts5.firebaseapp.com https://accounts.google.com https://apis.google.com",
             "base-uri 'self'",
             "object-src 'none'",

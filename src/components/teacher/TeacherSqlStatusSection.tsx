@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
+import { isJsonResponse, resolveApiUrl } from '../../campus/apiBase';
 import {
   clearPlatformErrors,
   listPlatformErrors,
@@ -119,12 +120,17 @@ export default function TeacherSqlStatusSection({ isTestMode }: TeacherSqlStatus
       // 2. Express API check (/api/client-meta)
       const apiStart = Date.now();
       try {
-        const res = await fetch('/api/client-meta');
+        const res = await fetch(resolveApiUrl('/api/client-meta'));
         const apiLatency = Math.max(1, Date.now() - apiStart);
+        const isValidApi = res.ok && isJsonResponse(res);
         setApiCheck({
-          active: res.ok,
+          active: isValidApi,
           label: 'Servidor API de la plataforma',
-          detail: res.ok ? 'Express respondiendo en el puerto activo' : `HTTP ${res.status}`,
+          detail: isValidApi
+            ? 'Express respondiendo en el puerto activo'
+            : !isJsonResponse(res)
+            ? 'Despliegue estático (GitHub Pages sin VITE_API_BASE_URL)'
+            : `HTTP ${res.status}`,
           latencyMs: apiLatency,
         });
       } catch {

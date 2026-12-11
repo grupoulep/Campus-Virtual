@@ -48,6 +48,33 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '5mb' }));
 
+  const configuredCorsOrigin = (process.env.CORS_ALLOWED_ORIGIN || '').trim();
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (
+      origin === 'https://fundacionulep.fun' ||
+      origin === 'https://www.fundacionulep.fun' ||
+      /^https:\/\/[a-z0-9-]+\.github\.io$/i.test(origin)
+    ) {
+      return true;
+    }
+    return Boolean(configuredCorsOrigin && origin === configuredCorsOrigin);
+  };
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && isAllowedOrigin(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/api/client-meta', (req, res) => {
     const forwarded = req.headers['x-forwarded-for'];
     const rawIp =
