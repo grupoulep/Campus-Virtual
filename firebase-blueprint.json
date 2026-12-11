@@ -1,0 +1,559 @@
+{
+  "entities": {
+    "CampusUser": {
+      "title": "CampusUser",
+      "description": "Perfil privado y solicitud de registro de estudiante o administrador del Campus Virtual Fundación ULEP.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID de Firebase Auth del usuario o identificador de estudiante de prueba.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cedula": {
+          "type": "string",
+          "description": "Número de cédula de ciudadanía o identidad (5 a 15 dígitos).",
+          "minLength": 5,
+          "maxLength": 15,
+          "pattern": "^[0-9]{5,15}$"
+        },
+        "firstName": {
+          "type": "string",
+          "description": "Primer nombre (Nombre 1).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "secondName": {
+          "type": "string",
+          "description": "Segundo nombre opcional (Nombre 2).",
+          "maxLength": 60
+        },
+        "firstLastName": {
+          "type": "string",
+          "description": "Primer apellido (Apellido 1).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "secondLastName": {
+          "type": "string",
+          "description": "Segundo apellido (Apellido 2).",
+          "maxLength": 60
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nombre completo compuesto mostrado en el campus.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "description": "Número de teléfono de contacto del usuario.",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]{7,20}$"
+        },
+        "birthDate": {
+          "type": "string",
+          "description": "Fecha de nacimiento en formato YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "issueDate": {
+          "type": "string",
+          "description": "Fecha de expedición de la cédula en formato YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "contactEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Correo electrónico personal del usuario.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Identificador interno de acceso vinculado a la cédula (cedula@campus.fundacionulep.fun).",
+          "minLength": 10,
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "URL opcional de avatar del usuario.",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "description": "Rol de acceso dentro del campus virtual.",
+          "enum": ["student", "teacher", "admin"]
+        },
+        "accountStatus": {
+          "type": "string",
+          "description": "Estado de aprobación de la cuenta por parte de administración.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "program": {
+          "type": "string",
+          "description": "Programa o área de interés académico del estudiante.",
+          "maxLength": 120
+        },
+        "bio": {
+          "type": "string",
+          "description": "Presentación breve del estudiante.",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de registro en el campus generada por el servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización del perfil generada por el servidor."
+        }
+      },
+      "required": [
+        "uid",
+        "cedula",
+        "firstName",
+        "secondName",
+        "firstLastName",
+        "secondLastName",
+        "displayName",
+        "phone",
+        "birthDate",
+        "issueDate",
+        "contactEmail",
+        "email",
+        "photoURL",
+        "role",
+        "accountStatus",
+        "program",
+        "bio",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Tabla de control de acceso para administradores autorizados del Campus Virtual.",
+      "type": "object",
+      "properties": {
+        "cedula": {
+          "type": "string",
+          "pattern": "^[0-9]{5,15}$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["cedula", "role"]
+    },
+    "CampusCourse": {
+      "title": "CampusCourse",
+      "description": "Curso disponible en el catálogo del Campus Virtual Fundación ULEP.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Tecnología", "Gestión", "Emprendimiento", "Servicio y Liderazgo"]
+        },
+        "level": {
+          "type": "string",
+          "enum": ["Básico", "Intermedio", "Avanzado"]
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "instructorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "priceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "coverImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "pattern": "^(/assets/|https://).+"
+        },
+        "lessonCount": {
+          "type": "integer"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "slug",
+        "category",
+        "level",
+        "duration",
+        "instructorName",
+        "priceLabel",
+        "summary",
+        "description",
+        "coverImage",
+        "lessonCount",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CampusLesson": {
+      "title": "CampusLesson",
+      "description": "Lección individual perteneciente a la subcolección de un curso del Campus Virtual.",
+      "type": "object",
+      "properties": {
+        "courseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "moduleTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 400,
+          "pattern": "^(|https://.+)$"
+        },
+        "quizQuestion": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "quizOptions": {
+          "type": "array"
+        },
+        "quizCorrectIndex": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "courseId",
+        "order",
+        "title",
+        "moduleTitle",
+        "durationMinutes",
+        "content",
+        "videoUrl",
+        "quizQuestion",
+        "quizOptions",
+        "quizCorrectIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CampusEnrollment": {
+      "title": "CampusEnrollment",
+      "description": "Registro de inscripción y progreso de un estudiante aprobado en un curso del Campus Virtual.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userCedula": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 15,
+          "pattern": "^[0-9]{5,15}$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 10,
+          "maxLength": 160
+        },
+        "courseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "courseTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "paymentReference": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "completedLessonIds": {
+          "type": "array"
+        },
+        "progressPercent": {
+          "type": "integer"
+        },
+        "enrolledAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userCedula",
+        "userName",
+        "userEmail",
+        "courseId",
+        "courseTitle",
+        "paymentReference",
+        "status",
+        "completedLessonIds",
+        "progressPercent",
+        "enrolledAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherStudentNote": {
+      "title": "TeacherStudentNote",
+      "description": "Comentario interno sobre un estudiante visible únicamente para profesores y administradores.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentCedula": { "type": "string", "minLength": 5, "maxLength": 15, "pattern": "^[0-9]{5,15}$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorCedula": { "type": "string", "minLength": 5, "maxLength": 15, "pattern": "^[0-9]{5,15}$" },
+        "content": { "type": "string", "minLength": 2, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "studentCedula", "studentName", "authorUid", "authorName", "authorCedula", "content", "createdAt"]
+    },
+    "TeacherAuditLog": {
+      "title": "TeacherAuditLog",
+      "description": "Registro inmutable de auditoría de acciones realizadas en el panel docente con IP, equipo y fecha/hora.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actorCedula": { "type": "string", "minLength": 5, "maxLength": 15, "pattern": "^[0-9]{5,15}$" },
+        "actorRole": { "type": "string", "enum": ["teacher", "admin"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["course", "template", "lesson", "student", "enrollment", "note"] },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "ipAddress": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "deviceInfo": { "type": "string", "minLength": 2, "maxLength": 260 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "actorCedula", "actorRole", "action", "targetType", "targetName", "details", "ipAddress", "deviceInfo", "createdAt"]
+    },
+    "CourseStructureNode": {
+      "title": "CourseStructureNode",
+      "description": "Nodo jerárquico dentro de un curso: Fase, Actividad o Panel de contenido (lectura, guía, examen, entrega, biblioteca, foro, video).",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nodeType": { "type": "string", "enum": ["phase", "activity", "panel"] },
+        "parentId": { "type": "string", "maxLength": 128, "pattern": "^(|[a-zA-Z0-9_\\-]+)$" },
+        "order": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "panelType": {
+          "type": "string",
+          "enum": ["", "lectura", "examen", "entrega", "guia", "entrega_final", "biblioteca", "foro", "video"]
+        },
+        "content": { "type": "string", "maxLength": 150000 },
+        "resourceUrl": { "type": "string", "maxLength": 400, "pattern": "^(|https://.+)$" },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$" },
+        "quizQuestion": { "type": "string", "maxLength": 300 },
+        "quizOptions": { "type": "array" },
+        "quizCorrectIndex": { "type": "integer" },
+        "examConfigJson": { "type": "string", "maxLength": 50000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "courseId",
+        "nodeType",
+        "parentId",
+        "order",
+        "title",
+        "description",
+        "panelType",
+        "content",
+        "resourceUrl",
+        "dueDate",
+        "quizQuestion",
+        "quizOptions",
+        "quizCorrectIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoursePanelEntry": {
+      "title": "CoursePanelEntry",
+      "description": "Aporte en foro o entrega de actividad realizada dentro de un panel de curso.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "panelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entryType": { "type": "string", "enum": ["forum_post", "submission"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorCedula": { "type": "string", "minLength": 5, "maxLength": 15, "pattern": "^[0-9]{5,15}$" },
+        "authorRole": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "attachmentUrl": { "type": "string", "maxLength": 400, "pattern": "^(|https://.+)$" },
+        "gradeScore": { "type": "number" },
+        "gradeFeedback": { "type": "string", "maxLength": 1500 },
+        "gradedByName": { "type": "string", "maxLength": 160 },
+        "gradedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "courseId",
+        "panelId",
+        "entryType",
+        "authorUid",
+        "authorName",
+        "authorCedula",
+        "authorRole",
+        "content",
+        "attachmentUrl",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/campus_users/{userId}": {
+      "schema": { "$ref": "#/entities/CampusUser" },
+      "description": "Perfiles privados y solicitudes de registro del Campus Virtual."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registro de administradores autorizados adicionales (solo lectura propia, sin escritura cliente)."
+    },
+    "/campus_courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CampusCourse" },
+      "description": "Cursos activos (isPublished=true) y plantillas (isPublished=false) del Campus Virtual."
+    },
+    "/campus_courses/{courseId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/CampusLesson" },
+      "description": "Lecciones y autoevaluaciones de cada curso (lectura solo para docentes/administradores o estudiantes ya matriculados en el curso)."
+    },
+    "/campus_courses/{courseId}/structure_nodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/CourseStructureNode" },
+      "description": "Estructura jerárquica de Fases, Actividades y Paneles de cada curso (gestión por staff, lectura para staff y estudiantes matriculados)."
+    },
+    "/campus_courses/{courseId}/panel_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CoursePanelEntry" },
+      "description": "Entregas de actividades y participaciones de foro por panel de curso."
+    },
+    "/campus_enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/CampusEnrollment" },
+      "description": "Inscripciones y progreso por estudiante aprobado (ID determinístico userId_courseId; creación exclusiva de profesor o administración)."
+    },
+    "/campus_teacher_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/TeacherStudentNote" },
+      "description": "Comentarios internos de profesores sobre estudiantes (acceso exclusivo para profesores y administradores)."
+    },
+    "/campus_teacher_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/TeacherAuditLog" },
+      "description": "Bitácora inmutable de auditoría del panel docente con IP, dispositivo y fecha/hora (solo lectura y creación por staff)."
+    }
+  }
+}

@@ -1,0 +1,914 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isCampusAccount() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[0-9]{5,15}@campus\\.fundacionulep\\.fun$');
+    }
+
+    function isPrimaryAdmin() {
+      return isCampusAccount()
+        && request.auth.token.email == '902050377@campus.fundacionulep.fun';
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin() || (
+        isCampusAccount() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTeacher() {
+      return isCampusAccount()
+        && exists(/databases/$(database)/documents/campus_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/campus_users/$(request.auth.uid)).data.role == 'teacher'
+        && get(/databases/$(database)/documents/campus_users/$(request.auth.uid)).data.accountStatus == 'approved';
+    }
+
+    function isStaff() {
+      return isAdmin() || isTeacher();
+    }
+
+    function isApprovedCampusUser() {
+      return isAdmin() || (
+        isCampusAccount() &&
+        exists(/databases/$(database)/documents/campus_users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/campus_users/$(request.auth.uid)).data.accountStatus == 'approved'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && (id.size() == 0 || isValidId(id));
+    }
+
+    function isValidCedula(cedula) {
+      return cedula is string && cedula.size() >= 5 && cedula.size() <= 15 && cedula.matches('^[0-9]{5,15}$');
+    }
+
+    function isValidDateString(dateVal) {
+      return dateVal is string && dateVal.size() == 10 && dateVal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalDateString(dateVal) {
+      return dateVal is string && (dateVal.size() == 0 || (dateVal.size() == 10 && dateVal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    function isValidPhone(phone) {
+      return phone is string && phone.size() >= 7 && phone.size() <= 20 && phone.matches('^[0-9+\\-\\s]{7,20}$');
+    }
+
+    function isValidContactEmail(addr) {
+      return addr is string && addr.size() >= 5 && addr.size() <= 160 && addr.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: CampusUser
+    function isValidCampusUser(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'cedula',
+          'firstName',
+          'secondName',
+          'firstLastName',
+          'secondLastName',
+          'displayName',
+          'phone',
+          'birthDate',
+          'issueDate',
+          'contactEmail',
+          'email',
+          'photoURL',
+          'role',
+          'accountStatus',
+          'program',
+          'bio',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'cedula',
+          'firstName',
+          'secondName',
+          'firstLastName',
+          'secondLastName',
+          'displayName',
+          'phone',
+          'birthDate',
+          'issueDate',
+          'contactEmail',
+          'email',
+          'photoURL',
+          'role',
+          'accountStatus',
+          'program',
+          'bio',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidCedula(data.cedula)
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60
+        && data.secondName is string && data.secondName.size() <= 60
+        && data.firstLastName is string && data.firstLastName.size() >= 1 && data.firstLastName.size() <= 60
+        && data.secondLastName is string && data.secondLastName.size() <= 60
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
+        && isValidPhone(data.phone)
+        && isValidDateString(data.birthDate)
+        && isValidDateString(data.issueDate)
+        && isValidContactEmail(data.contactEmail)
+        && data.email is string && data.email.size() >= 10 && data.email.size() <= 160
+        && data.email == (data.cedula + '@campus.fundacionulep.fun')
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.role is string && data.role in ['student', 'teacher', 'admin']
+        && data.accountStatus is string && data.accountStatus in ['pending', 'approved', 'rejected']
+        && data.program is string && data.program.size() <= 120
+        && data.bio is string && data.bio.size() <= 400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CampusCourse (supports optional startDate & endDate)
+    function isValidCampusCourse(data) {
+      return data.keys().hasAll([
+          'title',
+          'slug',
+          'category',
+          'level',
+          'duration',
+          'instructorName',
+          'priceLabel',
+          'summary',
+          'description',
+          'coverImage',
+          'lessonCount',
+          'isPublished',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title',
+          'slug',
+          'category',
+          'level',
+          'duration',
+          'instructorName',
+          'priceLabel',
+          'summary',
+          'description',
+          'coverImage',
+          'lessonCount',
+          'isPublished',
+          'startDate',
+          'endDate',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 100
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.category is string
+        && data.category in ['Tecnología', 'Gestión', 'Emprendimiento', 'Servicio y Liderazgo']
+        && data.level is string
+        && data.level in ['Básico', 'Intermedio', 'Avanzado']
+        && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 40
+        && data.instructorName is string && data.instructorName.size() >= 1 && data.instructorName.size() <= 120
+        && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
+        && data.summary is string && data.summary.size() <= 320
+        && data.description is string && data.description.size() <= 150000
+        && data.coverImage is string && data.coverImage.size() >= 1 && data.coverImage.size() <= 300
+        && data.coverImage.matches('^(/assets/|https://).+')
+        && data.lessonCount is int && data.lessonCount >= 0 && data.lessonCount <= 50
+        && data.isPublished is bool
+        && (!('startDate' in data) || isValidOptionalDateString(data.startDate))
+        && (!('endDate' in data) || isValidOptionalDateString(data.endDate))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CampusLesson
+    function isValidCampusLesson(data, courseId) {
+      return data.keys().hasAll([
+          'courseId',
+          'order',
+          'title',
+          'moduleTitle',
+          'durationMinutes',
+          'content',
+          'videoUrl',
+          'quizQuestion',
+          'quizOptions',
+          'quizCorrectIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'courseId',
+          'order',
+          'title',
+          'moduleTitle',
+          'durationMinutes',
+          'content',
+          'videoUrl',
+          'quizQuestion',
+          'quizOptions',
+          'quizCorrectIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.courseId)
+        && data.courseId == courseId
+        && data.order is int && data.order >= 1 && data.order <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.moduleTitle is string && data.moduleTitle.size() >= 1 && data.moduleTitle.size() <= 120
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.content is string && data.content.size() <= 150000
+        && data.videoUrl is string && data.videoUrl.size() <= 400
+        && data.videoUrl.matches('^(|https://.+)$')
+        && data.quizQuestion is string && data.quizQuestion.size() <= 300
+        && data.quizOptions is list && data.quizOptions.size() <= 4
+        && (data.quizOptions.size() == 0 || (data.quizOptions[0] is string && data.quizOptions[0].size() <= 200))
+        && data.quizCorrectIndex is int && data.quizCorrectIndex >= -1 && data.quizCorrectIndex <= 3
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CourseStructureNode (Phase -> Activity -> Panel)
+    function isValidStructureNode(data, courseId) {
+      return data.keys().hasAll([
+          'courseId',
+          'nodeType',
+          'parentId',
+          'order',
+          'title',
+          'description',
+          'panelType',
+          'content',
+          'resourceUrl',
+          'dueDate',
+          'quizQuestion',
+          'quizOptions',
+          'quizCorrectIndex',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'courseId',
+          'nodeType',
+          'parentId',
+          'order',
+          'title',
+          'description',
+          'panelType',
+          'content',
+          'resourceUrl',
+          'dueDate',
+          'quizQuestion',
+          'quizOptions',
+          'quizCorrectIndex',
+          'examConfigJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.courseId)
+        && data.courseId == courseId
+        && data.nodeType is string && data.nodeType in ['phase', 'activity', 'panel']
+        && isValidOptionalId(data.parentId)
+        && data.order is int && data.order >= 1 && data.order <= 200
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() <= 600
+        && data.panelType is string
+        && data.panelType in ['', 'lectura', 'examen', 'entrega', 'guia', 'entrega_final', 'biblioteca', 'foro', 'video']
+        && data.content is string && data.content.size() <= 150000
+        && data.resourceUrl is string && data.resourceUrl.size() <= 400
+        && data.resourceUrl.matches('^(|https://.+)$')
+        && isValidOptionalDateString(data.dueDate)
+        && data.quizQuestion is string && data.quizQuestion.size() <= 300
+        && data.quizOptions is list && data.quizOptions.size() <= 4
+        && (data.quizOptions.size() == 0 || (data.quizOptions[0] is string && data.quizOptions[0].size() <= 200))
+        && data.quizCorrectIndex is int && data.quizCorrectIndex >= -1 && data.quizCorrectIndex <= 3
+        && (!('examConfigJson' in data) || (data.examConfigJson is string && data.examConfigJson.size() <= 50000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: CoursePanelEntry (Forum posts & Activity submissions)
+    function isValidPanelEntry(data, courseId) {
+      return data.keys().hasAll([
+          'courseId',
+          'panelId',
+          'entryType',
+          'authorUid',
+          'authorName',
+          'authorCedula',
+          'authorRole',
+          'content',
+          'attachmentUrl',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'courseId',
+          'panelId',
+          'entryType',
+          'authorUid',
+          'authorName',
+          'authorCedula',
+          'authorRole',
+          'content',
+          'attachmentUrl',
+          'gradeScore',
+          'gradeFeedback',
+          'gradedByName',
+          'gradedAtIso',
+          'createdAt'
+        ])
+        && isValidId(data.courseId)
+        && data.courseId == courseId
+        && isValidId(data.panelId)
+        && data.entryType is string && data.entryType in ['forum_post', 'submission']
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && isValidCedula(data.authorCedula)
+        && data.authorRole is string && data.authorRole in ['student', 'teacher', 'admin']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 3000
+        && data.attachmentUrl is string && data.attachmentUrl.size() <= 400
+        && data.attachmentUrl.matches('^(|https://.+)$')
+        && (!('gradeScore' in data) || (data.gradeScore is number && data.gradeScore >= 0 && data.gradeScore <= 100))
+        && (!('gradeFeedback' in data) || (data.gradeFeedback is string && data.gradeFeedback.size() <= 1500))
+        && (!('gradedByName' in data) || (data.gradedByName is string && data.gradedByName.size() <= 160))
+        && (!('gradedAtIso' in data) || (data.gradedAtIso is string && data.gradedAtIso.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: CampusEnrollment
+    function isValidCampusEnrollment(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userCedula',
+          'userName',
+          'userEmail',
+          'courseId',
+          'courseTitle',
+          'paymentReference',
+          'status',
+          'completedLessonIds',
+          'progressPercent',
+          'enrolledAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'userCedula',
+          'userName',
+          'userEmail',
+          'courseId',
+          'courseTitle',
+          'paymentReference',
+          'status',
+          'completedLessonIds',
+          'progressPercent',
+          'enrolledAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && isValidCedula(data.userCedula)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 160
+        && data.userEmail is string && data.userEmail.size() >= 10 && data.userEmail.size() <= 160
+        && data.userEmail == (data.userCedula + '@campus.fundacionulep.fun')
+        && isValidId(data.courseId)
+        && data.courseTitle is string && data.courseTitle.size() >= 2 && data.courseTitle.size() <= 140
+        && data.paymentReference is string && data.paymentReference.size() >= 2 && data.paymentReference.size() <= 80
+        && data.status is string && data.status in ['active', 'completed']
+        && data.completedLessonIds is list && data.completedLessonIds.size() <= 50
+        && (data.completedLessonIds.size() == 0 || (data.completedLessonIds[0] is string && data.completedLessonIds[0].size() <= 128))
+        && data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100
+        && (data.status == 'active' || data.progressPercent == 100)
+        && data.enrolledAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: TeacherStudentNote (strictly staff-only, never readable by students)
+    function isValidTeacherNote(data) {
+      return data.keys().hasAll([
+          'studentId',
+          'studentCedula',
+          'studentName',
+          'authorUid',
+          'authorName',
+          'authorCedula',
+          'content',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId',
+          'studentCedula',
+          'studentName',
+          'authorUid',
+          'authorName',
+          'authorCedula',
+          'content',
+          'createdAt'
+        ])
+        && isValidId(data.studentId)
+        && isValidCedula(data.studentCedula)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 160
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 160
+        && isValidCedula(data.authorCedula)
+        && data.content is string && data.content.size() >= 2 && data.content.size() <= 1500
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: TeacherAuditLog (append-only, immutable audit trail)
+    function isValidTeacherAuditLog(data) {
+      return data.keys().hasAll([
+          'actorUid',
+          'actorName',
+          'actorCedula',
+          'actorRole',
+          'action',
+          'targetType',
+          'targetName',
+          'details',
+          'ipAddress',
+          'deviceInfo',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid',
+          'actorName',
+          'actorCedula',
+          'actorRole',
+          'action',
+          'targetType',
+          'targetName',
+          'details',
+          'ipAddress',
+          'deviceInfo',
+          'createdAt'
+        ])
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160
+        && isValidCedula(data.actorCedula)
+        && data.actorRole is string && data.actorRole in ['teacher', 'admin']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetType is string && data.targetType in ['course', 'template', 'lesson', 'student', 'enrollment', 'note']
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 160
+        && data.details is string && data.details.size() >= 2 && data.details.size() <= 1000
+        && data.ipAddress is string && data.ipAddress.size() >= 2 && data.ipAddress.size() <= 80
+        && data.deviceInfo is string && data.deviceInfo.size() >= 2 && data.deviceInfo.size() <= 260
+        && data.createdAt is timestamp;
+    }
+
+    // Admins RBAC table (read own entry only, no client writes)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isCampusAccount() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Private campus user profiles & registration approval queue
+    match /campus_users/{userId} {
+      allow get: if isValidId(userId) && isCampusAccount() && (
+        request.auth.uid == userId || isStaff()
+      );
+      allow list: if isStaff();
+
+      allow create: if isCampusAccount()
+        && isValidId(userId)
+        && isValidCampusUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            request.auth.uid == userId
+            && incoming().email == request.auth.token.email
+            && incoming().role == 'student'
+            && incoming().accountStatus == 'pending'
+          ) || (
+            isAdmin()
+            && request.auth.uid == userId
+            && incoming().email == request.auth.token.email
+            && incoming().role == 'admin'
+            && incoming().accountStatus == 'approved'
+          ) || (
+            isAdmin()
+            && incoming().role in ['student', 'teacher']
+          )
+        );
+
+      allow update: if isCampusAccount()
+        && isValidId(userId)
+        && isValidCampusUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().cedula == existing().cedula
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isTeacher()
+            && existing().role == 'student'
+            && incoming().role == 'student'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName',
+              'secondName',
+              'firstLastName',
+              'secondLastName',
+              'displayName',
+              'phone',
+              'birthDate',
+              'issueDate',
+              'contactEmail',
+              'program',
+              'bio',
+              'accountStatus',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId
+            && existing().accountStatus == 'approved'
+            && incoming().role == existing().role
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'phone',
+              'contactEmail',
+              'program',
+              'bio',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Virtual Campus Courses & Templates (isPublished=false are templates, true are active courses)
+    match /campus_courses/{courseId} {
+      allow get: if isValidId(courseId) && isApprovedCampusUser() && (
+        existing().isPublished == true || isStaff()
+      );
+      allow list: if isApprovedCampusUser() && (
+        existing().isPublished == true || isStaff()
+      );
+
+      allow create: if isCampusAccount()
+        && isValidId(courseId)
+        && isValidCampusCourse(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaff();
+
+      allow update: if isCampusAccount()
+        && isValidId(courseId)
+        && isValidCampusCourse(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'slug',
+          'category',
+          'level',
+          'duration',
+          'instructorName',
+          'priceLabel',
+          'summary',
+          'description',
+          'coverImage',
+          'lessonCount',
+          'isPublished',
+          'startDate',
+          'endDate',
+          'updatedAt'
+        ])
+        && isStaff();
+
+      allow delete: if isValidId(courseId) && isStaff();
+
+      // Subcollection: Course Lessons (Master Gate verifies staff OR enrolled approved student)
+      match /lessons/{lessonId} {
+        allow get: if isValidId(courseId)
+          && isValidId(lessonId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true &&
+              exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow list: if isValidId(courseId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true &&
+              exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow create: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(lessonId)
+          && isValidCampusLesson(incoming(), courseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/campus_courses/$(courseId))
+          && isStaff();
+
+        allow update: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(lessonId)
+          && isValidCampusLesson(incoming(), courseId)
+          && incoming().courseId == existing().courseId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'order',
+            'title',
+            'moduleTitle',
+            'durationMinutes',
+            'content',
+            'videoUrl',
+            'quizQuestion',
+            'quizOptions',
+            'quizCorrectIndex',
+            'updatedAt'
+          ])
+          && isStaff();
+
+        allow delete: if isValidId(courseId) && isValidId(lessonId) && isStaff();
+      }
+
+      // Subcollection: Course Structure Nodes (Fases -> Actividades -> Paneles)
+      match /structure_nodes/{nodeId} {
+        allow get: if isValidId(courseId)
+          && isValidId(nodeId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true &&
+              exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow list: if isValidId(courseId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true &&
+              exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow create: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(nodeId)
+          && isValidStructureNode(incoming(), courseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/campus_courses/$(courseId))
+          && isStaff();
+
+        allow update: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(nodeId)
+          && isValidStructureNode(incoming(), courseId)
+          && incoming().courseId == existing().courseId
+          && incoming().nodeType == existing().nodeType
+          && incoming().parentId == existing().parentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'order',
+            'title',
+            'description',
+            'panelType',
+            'content',
+            'resourceUrl',
+            'dueDate',
+            'quizQuestion',
+            'quizOptions',
+            'quizCorrectIndex',
+            'examConfigJson',
+            'updatedAt'
+          ])
+          && isStaff();
+
+        allow delete: if isValidId(courseId) && isValidId(nodeId) && isStaff();
+      }
+
+      // Subcollection: Course Panel Entries (Forum posts & Student submissions)
+      match /panel_entries/{entryId} {
+        allow get: if isValidId(courseId)
+          && isValidId(entryId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
+              && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+              && (existing().entryType == 'forum_post' || existing().authorUid == request.auth.uid)
+            )
+          );
+
+        allow list: if isValidId(courseId)
+          && isApprovedCampusUser()
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
+              && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+              && (existing().entryType == 'forum_post' || existing().authorUid == request.auth.uid)
+            )
+          );
+
+        allow create: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(entryId)
+          && isValidPanelEntry(incoming(), courseId)
+          && incoming().authorUid == request.auth.uid
+          && !('gradeScore' in incoming())
+          && !('gradeFeedback' in incoming())
+          && !('gradedByName' in incoming())
+          && !('gradedAtIso' in incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            isStaff() || (
+              incoming().authorRole == 'student'
+              && isApprovedCampusUser()
+              && get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
+              && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow update: if isCampusAccount()
+          && isValidId(courseId)
+          && isValidId(entryId)
+          && isValidPanelEntry(incoming(), courseId)
+          && incoming().courseId == existing().courseId
+          && incoming().panelId == existing().panelId
+          && incoming().entryType == existing().entryType
+          && incoming().authorUid == existing().authorUid
+          && incoming().authorName == existing().authorName
+          && incoming().authorCedula == existing().authorCedula
+          && incoming().authorRole == existing().authorRole
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/campus_courses/$(courseId))
+          && (
+            (
+              isStaff()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'content',
+                'attachmentUrl',
+                'gradeScore',
+                'gradeFeedback',
+                'gradedByName',
+                'gradedAtIso'
+              ])
+            ) || (
+              existing().entryType == 'submission'
+              && existing().authorUid == request.auth.uid
+              && existing().authorRole == 'student'
+              && !('gradeScore' in existing())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'content',
+                'attachmentUrl'
+              ])
+              && request.time <= existing().createdAt + duration.value(5, 'm')
+              && isApprovedCampusUser()
+              && get(/databases/$(database)/documents/campus_courses/$(courseId)).data.isPublished == true
+              && exists(/databases/$(database)/documents/campus_enrollments/$(request.auth.uid + '_' + courseId))
+            )
+          );
+
+        allow delete: if isValidId(courseId)
+          && isValidId(entryId)
+          && isCampusAccount()
+          && (
+            isStaff() || (
+              existing().authorUid == request.auth.uid
+              && !('gradeScore' in existing())
+              && (
+                existing().entryType == 'forum_post' ||
+                request.time <= existing().createdAt + duration.value(5, 'm')
+              )
+            )
+          );
+      }
+    }
+
+    // Student Enrollments & Progress Tracking (deterministic ID: userId_courseId; assigned ONLY by staff)
+    match /campus_enrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && isApprovedCampusUser() && (
+        existing().userId == request.auth.uid || isStaff()
+      );
+      allow list: if isApprovedCampusUser() && (
+        existing().userId == request.auth.uid || isStaff()
+      );
+
+      allow create: if isCampusAccount()
+        && isValidId(enrollmentId)
+        && isValidCampusEnrollment(incoming())
+        && enrollmentId == (incoming().userId + '_' + incoming().courseId)
+        && incoming().status == 'active'
+        && incoming().completedLessonIds.size() == 0
+        && incoming().progressPercent == 0
+        && incoming().enrolledAt == request.time
+        && incoming().updatedAt == request.time
+        && isStaff()
+        && exists(/databases/$(database)/documents/campus_users/$(incoming().userId))
+        && exists(/databases/$(database)/documents/campus_courses/$(incoming().courseId));
+
+      allow update: if isApprovedCampusUser()
+        && isValidId(enrollmentId)
+        && isValidCampusEnrollment(incoming())
+        && incoming().userId == existing().userId
+        && incoming().userCedula == existing().userCedula
+        && incoming().userEmail == existing().userEmail
+        && incoming().courseId == existing().courseId
+        && incoming().courseTitle == existing().courseTitle
+        && incoming().paymentReference == existing().paymentReference
+        && incoming().enrolledAt == existing().enrolledAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaff() ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status != 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'completedLessonIds',
+              'progressPercent',
+              'status',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(enrollmentId) && isStaff();
+    }
+
+    // Private Teacher-Only Notes on Students (strictly isolated from students)
+    match /campus_teacher_notes/{noteId} {
+      allow get: if isValidId(noteId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isCampusAccount()
+        && isValidId(noteId)
+        && isValidTeacherNote(incoming())
+        && incoming().createdAt == request.time
+        && isStaff()
+        && exists(/databases/$(database)/documents/campus_users/$(incoming().studentId));
+      allow update: if false;
+      allow delete: if isValidId(noteId) && isStaff();
+    }
+
+    // Append-Only Immutable Teacher Panel Audit Trail
+    match /campus_teacher_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isCampusAccount()
+        && isValidId(logId)
+        && isValidTeacherAuditLog(incoming())
+        && incoming().createdAt == request.time
+        && isStaff();
+      allow update, delete: if false;
+    }
+  }
+}
