@@ -152,12 +152,16 @@ export default function CampusWorkspace({
     }
     let active = true;
     const checkStaffSql = async () => {
-      const status = await fetchSqlSystemStatus();
-      if (!active || !status?.connected) return;
-      setStaffSqlPercent(status.storage?.percentUsed ?? null);
-      setStaffSqlMaintenance(
-        Boolean(status.maintenanceActive) || (status.storage?.percentUsed ?? 0) >= 85
-      );
+      try {
+        const status = await fetchSqlSystemStatus();
+        if (!active || !status?.connected) return;
+        setStaffSqlPercent(status.storage?.percentUsed ?? null);
+        setStaffSqlMaintenance(
+          Boolean(status.maintenanceActive) || (status.storage?.percentUsed ?? 0) >= 85
+        );
+      } catch {
+        // Static hosting (GitHub Pages) runs on Firebase Firestore without external SQL API
+      }
     };
     void checkStaffSql();
     return () => {

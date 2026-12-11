@@ -18,6 +18,7 @@ import { initGlobalPlatformErrorTracking, reportPlatformError } from './errorTra
 export const CAMPUS_EMAIL_DOMAIN = 'campus.fundacionulep.fun';
 export const PRIMARY_ADMIN_CEDULA = '902050377';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 

@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -22,6 +23,8 @@ import {
   createSecondaryTeacherAuthAccount,
   db,
   extractCedulaFromEmail,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
   handleFirestoreError,
   isStrongPassword,
   isValidCedula,
@@ -1792,5 +1795,230 @@ export async function saveSharedApiConfig(params: {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export interface FirestoreCollectionStat {
+  tableName: string;
+  label: string;
+  rowCount: number;
+  totalBytes: number;
+}
+
+export interface FirestoreStorageStatus {
+  connected: boolean;
+  databaseId: string;
+  projectId: string;
+  latencyMs: number;
+  checkedAtIso: string;
+  storage: {
+    usedBytes: number;
+    limitBytes: number;
+    percentUsed: number;
+  };
+  totalDocuments: number;
+  tables: FirestoreCollectionStat[];
+  error?: string;
+}
+
+const FIRESTORE_SPARK_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GiB free tier
+const DOC_METADATA_OVERHEAD_BYTES = 128;
+
+function measureFirestoreValueBytes(value: unknown, encoder: TextEncoder): number {
+  if (value === null || value === undefined) return 1;
+  if (typeof value === 'boolean') return 1;
+  if (typeof value === 'number') return 8;
+  if (typeof value === 'string') return encoder.encode(value).length + 1;
+  if (value instanceof Timestamp || value instanceof Date) return 8;
+  if (Array.isArray(value)) {
+    let total = 4;
+    for (const item of value) {
+      total += measureFirestoreValueBytes(item, encoder);
+    }
+    return total;
+  }
+  if (typeof value === 'object') {
+    let total = 4;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      total += encoder.encode(k).length + 1 + measureFirestoreValueBytes(v, encoder);
+    }
+    return total;
+  }
+  return 8;
+}
+
+function measureFirestoreDocBytes(
+  docId: string,
+  data: Record<string, unknown>,
+  encoder: TextEncoder
+): number {
+  return (
+    DOC_METADATA_OVERHEAD_BYTES +
+    encoder.encode(docId).length +
+    measureFirestoreValueBytes(data, encoder)
+  );
+}
+
+async function measureTopCollection(
+  collectionName: string,
+  label: string,
+  encoder: TextEncoder,
+  sampleLimit = 200
+): Promise<{ stat: FirestoreCollectionStat; docIds: string[] }> {
+  const colRef = collection(db, collectionName);
+  const [countSnap, docsSnap] = await Promise.all([
+    getCountFromServer(colRef),
+    getDocs(query(colRef, limit(sampleLimit))),
+  ]);
+  const totalCount = countSnap.data().count;
+  let sampleBytes = 0;
+  const docIds: string[] = [];
+  for (const d of docsSnap.docs) {
+    docIds.push(d.id);
+    sampleBytes += measureFirestoreDocBytes(d.id, d.data() as Record<string, unknown>, encoder);
+  }
+  const estimatedTotalBytes =
+    docsSnap.size > 0 && totalCount > docsSnap.size
+      ? Math.round((sampleBytes / docsSnap.size) * totalCount)
+      : sampleBytes;
+
+  return {
+    stat: {
+      tableName: collectionName,
+      label,
+      rowCount: totalCount,
+      totalBytes: estimatedTotalBytes,
+    },
+    docIds,
+  };
+}
+
+export async function fetchFirestoreStorageStatus(): Promise<FirestoreStorageStatus> {
+  const start = Date.now();
+  const encoder = new TextEncoder();
+
+  try {
+    const [usersRes, coursesRes, enrollmentsRes, notesRes, auditRes] = await Promise.all([
+      measureTopCollection('campus_users', 'Usuarios del campus (estudiantes, docentes y admins)', encoder),
+      measureTopCollection('campus_courses', 'Cursos y plantillas', encoder, 100),
+      measureTopCollection('campus_enrollments', 'Matrículas y progreso académico', encoder),
+      measureTopCollection('campus_teacher_notes', 'Notas privadas docentes', encoder),
+      measureTopCollection('campus_teacher_audit_logs', 'Bitácora de auditoría', encoder),
+    ]);
+
+    // Measure course subcollections (phases/activities/panels and submissions/grades/forum)
+    let structureCount = 0;
+    let structureBytes = 0;
+    let entriesCount = 0;
+    let entriesBytes = 0;
+
+    const courseIdsToScan = coursesRes.docIds.slice(0, 50);
+    await Promise.all(
+      courseIdsToScan.map(async (courseId) => {
+        try {
+          const nodesRef = collection(db, 'campus_courses', courseId, 'structure_nodes');
+          const entriesRef = collection(db, 'campus_courses', courseId, 'panel_entries');
+          const [nodesCountSnap, nodesDocsSnap, entriesCountSnap, entriesDocsSnap] =
+            await Promise.all([
+              getCountFromServer(nodesRef),
+              getDocs(query(nodesRef, limit(150))),
+              getCountFromServer(entriesRef),
+              getDocs(query(entriesRef, limit(150))),
+            ]);
+
+          const nCount = nodesCountSnap.data().count;
+          let nSampleBytes = 0;
+          for (const d of nodesDocsSnap.docs) {
+            nSampleBytes += measureFirestoreDocBytes(
+              d.id,
+              d.data() as Record<string, unknown>,
+              encoder
+            );
+          }
+          structureCount += nCount;
+          structureBytes +=
+            nodesDocsSnap.size > 0 && nCount > nodesDocsSnap.size
+              ? Math.round((nSampleBytes / nodesDocsSnap.size) * nCount)
+              : nSampleBytes;
+
+          const eCount = entriesCountSnap.data().count;
+          let eSampleBytes = 0;
+          for (const d of entriesDocsSnap.docs) {
+            eSampleBytes += measureFirestoreDocBytes(
+              d.id,
+              d.data() as Record<string, unknown>,
+              encoder
+            );
+          }
+          entriesCount += eCount;
+          entriesBytes +=
+            entriesDocsSnap.size > 0 && eCount > entriesDocsSnap.size
+              ? Math.round((eSampleBytes / entriesDocsSnap.size) * eCount)
+              : eSampleBytes;
+        } catch {
+          // Ignore single course subcollection read failure
+        }
+      })
+    );
+
+    const tables: FirestoreCollectionStat[] = [
+      usersRes.stat,
+      coursesRes.stat,
+      {
+        tableName: 'course_structure_nodes',
+        label: 'Fases, actividades, guías y exámenes',
+        rowCount: structureCount,
+        totalBytes: structureBytes,
+      },
+      {
+        tableName: 'course_panel_entries',
+        label: 'Entregas, calificaciones y aportes de foro',
+        rowCount: entriesCount,
+        totalBytes: entriesBytes,
+      },
+      enrollmentsRes.stat,
+      notesRes.stat,
+      auditRes.stat,
+    ];
+
+    const usedBytes = tables.reduce((sum, t) => sum + t.totalBytes, 0);
+    const totalDocuments = tables.reduce((sum, t) => sum + t.rowCount, 0);
+    const percentUsed =
+      Math.round((usedBytes / FIRESTORE_SPARK_LIMIT_BYTES) * 10000) / 100;
+
+    return {
+      connected: true,
+      databaseId: FIREBASE_DATABASE_ID,
+      projectId: FIREBASE_PROJECT_ID,
+      latencyMs: Math.max(1, Date.now() - start),
+      checkedAtIso: new Date().toISOString(),
+      storage: {
+        usedBytes,
+        limitBytes: FIRESTORE_SPARK_LIMIT_BYTES,
+        percentUsed,
+      },
+      totalDocuments,
+      tables,
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      databaseId: FIREBASE_DATABASE_ID,
+      projectId: FIREBASE_PROJECT_ID,
+      latencyMs: Math.max(1, Date.now() - start),
+      checkedAtIso: new Date().toISOString(),
+      storage: {
+        usedBytes: 0,
+        limitBytes: FIRESTORE_SPARK_LIMIT_BYTES,
+        percentUsed: 0,
+      },
+      totalDocuments: 0,
+      tables: [],
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No fue posible consultar el almacenamiento en Firebase Firestore.',
+    };
+  }
+}
+
 
 

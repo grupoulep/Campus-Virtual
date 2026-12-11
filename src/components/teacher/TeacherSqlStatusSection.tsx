@@ -4,9 +4,13 @@ import {
   AlertTriangle,
   Bug,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
   Database,
   Globe,
   HardDrive,
+  Layers,
   Link2,
   Loader2,
   RefreshCw,
@@ -17,7 +21,6 @@ import {
   Wifi,
   XCircle,
 } from 'lucide-react';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
 import {
   DEFAULT_CLOUD_RUN_API_URL,
   getApiConnectionInfo,
@@ -35,25 +38,32 @@ import {
   type PlatformErrorCategory,
   type PlatformErrorEntry,
 } from '../../campus/errorTracker';
-import { auth, db } from '../../campus/firebase';
-import { saveSharedApiConfig } from '../../campus/firestoreCampus';
+import { auth } from '../../campus/firebase';
+import {
+  fetchFirestoreStorageStatus,
+  saveSharedApiConfig,
+  type FirestoreStorageStatus,
+} from '../../campus/firestoreCampus';
 import { fetchSqlSystemStatus, type SqlSystemStatus } from '../../campus/sqlSync';
 
 interface ServiceCheckState {
   active: boolean;
+  optional?: boolean;
   label: string;
   detail: string;
   latencyMs?: number;
 }
 
 const TABLE_LABELS: Record<string, string> = {
-  campus_users: 'Usuarios del campus',
+  campus_users: 'Usuarios del campus (estudiantes, docentes y admins)',
   campus_courses: 'Cursos y plantillas',
-  course_structure_nodes: 'Fases, actividades y paneles',
-  course_panel_entries: 'Entregas y aportes de foro',
-  campus_enrollments: 'Matrículas y progreso',
+  course_structure_nodes: 'Fases, actividades, guías y exámenes',
+  course_panel_entries: 'Entregas, calificaciones y aportes de foro',
+  campus_enrollments: 'Matrículas y progreso académico',
   teacher_student_notes: 'Notas privadas docentes',
+  campus_teacher_notes: 'Notas privadas docentes',
   teacher_audit_logs: 'Bitácora de auditoría',
+  campus_teacher_audit_logs: 'Bitácora de auditoría',
 };
 
 function formatBytes(bytes: number): string {
@@ -94,14 +104,16 @@ const ERROR_CATEGORY_LABELS: Record<PlatformErrorCategory, string> = {
 export default function TeacherSqlStatusSection() {
   const { isAdmin, firebaseUser, profile } = useCampusAuth();
   const [loading, setLoading] = useState(true);
+  const [firestoreStorage, setFirestoreStorage] = useState<FirestoreStorageStatus | null>(null);
   const [sqlStatus, setSqlStatus] = useState<SqlSystemStatus | null>(null);
-  const [firestoreCheck, setFirestoreCheck] = useState<ServiceCheckState | null>(null);
+  const [storageSourceView, setStorageSourceView] = useState<'firestore' | 'sql'>('firestore');
   const [authCheck, setAuthCheck] = useState<ServiceCheckState | null>(null);
   const [apiCheck, setApiCheck] = useState<ServiceCheckState | null>(null);
   const [apiConnInfo, setApiConnInfo] = useState(() => getApiConnectionInfo());
   const [apiUrlInput, setApiUrlInput] = useState(
     () => getApiConnectionInfo().baseUrl || DEFAULT_CLOUD_RUN_API_URL
   );
+  const [showApiConfig, setShowApiConfig] = useState(false);
   const [savingApi, setSavingApi] = useState(false);
   const [apiFeedback, setApiFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(
     null
@@ -135,87 +147,62 @@ export default function TeacherSqlStatusSection() {
           : 'Sin sesión activa',
       });
 
-      // 2. Express API check (/api/health -> fallback /api/client-meta)
+      // 2. Primary Cloud Storage: Firebase Firestore live size & document counts (always free & active)
+      if (currentUser) {
+        const fsStorage = await fetchFirestoreStorageStatus();
+        setFirestoreStorage(fsStorage);
+      } else {
+        setFirestoreStorage(null);
+      }
+
+      // 3. Optional Express API check (/api/health -> fallback /api/client-meta)
       const apiStart = Date.now();
+      let apiReachable = false;
       try {
         let res = await fetch(resolveApiUrl('/api/health'), { cache: 'no-store' });
         if (!res.ok || !isJsonResponse(res)) {
           res = await fetch(resolveApiUrl('/api/client-meta'), { cache: 'no-store' });
         }
         const apiLatency = Math.max(1, Date.now() - apiStart);
-        const isValidApi = res.ok && isJsonResponse(res);
+        apiReachable = res.ok && isJsonResponse(res);
         setApiCheck({
-          active: isValidApi,
-          label: 'Servidor API de la plataforma',
-          detail: isValidApi
+          active: apiReachable,
+          optional: !apiReachable,
+          label: 'Servidor API externo (opcional)',
+          detail: apiReachable
             ? currentApiInfo.baseUrl
               ? `Conectado a ${currentApiInfo.baseUrl}`
               : 'Express respondiendo en el mismo servidor (/api)'
-            : currentApiInfo.baseUrl
-            ? `Sin respuesta JSON en ${currentApiInfo.baseUrl} (HTTP ${res.status})`
-            : 'Despliegue estático sin servidor API conectado',
-          latencyMs: apiLatency,
+            : 'No requerido: el campus guarda toda la información en Firebase Firestore (gratis)',
+          latencyMs: apiReachable ? apiLatency : undefined,
         });
       } catch {
         setApiCheck({
           active: false,
-          label: 'Servidor API de la plataforma',
-          detail: currentApiInfo.baseUrl
-            ? `No se pudo alcanzar ${currentApiInfo.baseUrl}`
-            : 'No responde el servidor backend',
+          optional: true,
+          label: 'Servidor API externo (opcional)',
+          detail:
+            'No requerido: el campus guarda toda la información en Firebase Firestore (gratis)',
         });
       }
 
-      // 3. Firestore live connectivity check
-      if (currentUser) {
-        const fsStart = Date.now();
-        try {
-          await getDocs(query(collection(db, 'campus_courses'), limit(1)));
-          const fsLatency = Math.max(1, Date.now() - fsStart);
-          setFirestoreCheck({
-            active: true,
-            label: 'Base documental Firestore',
-            detail: 'Lectura sincronizada activa',
-            latencyMs: fsLatency,
-          });
-        } catch (err) {
-          setFirestoreCheck({
-            active: false,
-            label: 'Base documental Firestore',
-            detail:
-              err instanceof Error
-                ? err.message.slice(0, 120)
-                : 'No fue posible consultar Firestore',
-          });
-        }
-      } else {
-        setFirestoreCheck({
-          active: false,
-          label: 'Base documental Firestore',
-          detail: 'Inicia sesión para verificar Firestore',
-        });
-      }
-
-      // 4. Cloud SQL (PostgreSQL) live storage, limits & connections check
-      if (currentUser) {
+      // 4. Optional Cloud SQL (PostgreSQL) live storage check
+      if (currentUser && apiReachable) {
         try {
           const data = await fetchSqlSystemStatus();
           setSqlStatus(data);
-        } catch (err) {
+        } catch {
           setSqlStatus({
             connected: false,
             checkedAtIso: new Date().toISOString(),
-            error:
-              err instanceof Error
-                ? err.message
-                : 'No fue posible obtener las métricas de Cloud SQL.',
+            error: 'Respaldo opcional Cloud SQL no conectado.',
           });
         }
       } else {
         setSqlStatus({
           connected: false,
           checkedAtIso: new Date().toISOString(),
-          error: 'Se requiere una sesión activa para consultar el estado de Cloud SQL.',
+          error: 'Opcional · Los datos principales están activos en Firebase Firestore.',
         });
       }
     } finally {
@@ -296,20 +283,49 @@ export default function TeacherSqlStatusSection() {
     }
   };
 
-  const allConnected = Boolean(
-    sqlStatus?.connected && firestoreCheck?.active && authCheck?.active && apiCheck?.active
-  );
+  const firestoreConnected = Boolean(firestoreStorage?.connected);
+  const sqlConnected = Boolean(sqlStatus?.connected);
+  const primaryConnected = Boolean(firestoreConnected && authCheck?.active);
 
-  const storageUsed = sqlStatus?.storage?.usedBytes ?? 0;
-  const storageLimit = sqlStatus?.storage?.limitBytes ?? 10 * 1024 * 1024 * 1024;
+  // If SQL isn't connected, always display Firestore live metrics
+  const activeView: 'firestore' | 'sql' =
+    storageSourceView === 'sql' && sqlConnected ? 'sql' : 'firestore';
+
+  const activeConnected = activeView === 'sql' ? sqlConnected : firestoreConnected;
+  const storageUsed =
+    activeView === 'sql'
+      ? sqlStatus?.storage?.usedBytes ?? 0
+      : firestoreStorage?.storage.usedBytes ?? 0;
+  const storageLimit =
+    activeView === 'sql'
+      ? sqlStatus?.storage?.limitBytes ?? 10 * 1024 * 1024 * 1024
+      : firestoreStorage?.storage.limitBytes ?? 1024 * 1024 * 1024;
   const storageAvailable = Math.max(0, storageLimit - storageUsed);
-  const storagePercent = sqlStatus?.storage?.percentUsed ?? 0;
+  const storagePercent =
+    activeView === 'sql'
+      ? sqlStatus?.storage?.percentUsed ?? 0
+      : firestoreStorage?.storage.percentUsed ?? 0;
+
+  const activeTables =
+    activeView === 'sql'
+      ? (sqlStatus?.tables ?? []).map((t) => ({
+          tableName: t.tableName,
+          label: TABLE_LABELS[t.tableName] ?? t.tableName,
+          rowCount: t.rowCount,
+          totalBytes: t.totalBytes,
+        }))
+      : firestoreStorage?.tables ?? [];
+
+  const totalRows = activeTables.reduce((sum, t) => sum + t.rowCount, 0);
+  const totalBytesInTables = activeTables.reduce((sum, t) => sum + t.totalBytes, 0);
 
   const serverConnTotal = sqlStatus?.connections?.serverTotal ?? 0;
   const serverConnActive = sqlStatus?.connections?.serverActive ?? 0;
   const serverConnMax = sqlStatus?.connections?.serverMax ?? 100;
   const serverConnPercent =
-    serverConnMax > 0 ? Math.min(100, Math.round((serverConnTotal / serverConnMax) * 1000) / 10) : 0;
+    serverConnMax > 0
+      ? Math.min(100, Math.round((serverConnTotal / serverConnMax) * 1000) / 10)
+      : 0;
 
   const poolTotal = sqlStatus?.connections?.poolTotal ?? 0;
   const poolIdle = sqlStatus?.connections?.poolIdle ?? 0;
@@ -317,11 +333,12 @@ export default function TeacherSqlStatusSection() {
   const poolMax = sqlStatus?.connections?.poolMax ?? 10;
   const poolPercent = poolMax > 0 ? Math.min(100, Math.round((poolTotal / poolMax) * 100)) : 0;
 
-  const totalSqlRows = (sqlStatus?.tables ?? []).reduce((sum, t) => sum + t.rowCount, 0);
+  const lastCheckedIso =
+    activeView === 'sql' ? sqlStatus?.checkedAtIso : firestoreStorage?.checkedAtIso;
 
   return (
     <div className="space-y-6">
-      {/* Header + Refresh action */}
+      {/* Header + Source Switch + Refresh action */}
       <div className="pb-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Database className="w-5 h-5 text-sky-600" />
@@ -330,24 +347,53 @@ export default function TeacherSqlStatusSection() {
               Almacenamiento SQL y estado de conexión
             </h2>
             <p className="text-xs text-slate-500">
-              Monitoreo en vivo de cuota de almacenamiento PostgreSQL, límites de conexión y servicios activos
+              Espacio utilizado, capacidad disponible y cantidad exacta de registros guardados en la nube
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void runDiagnostics()}
-          className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
-        >
-          {loading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
-          ) : (
-            <RefreshCw className="w-3.5 h-3.5 text-sky-300" />
+        <div className="flex flex-wrap items-center gap-2">
+          {sqlConnected && firestoreConnected && (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setStorageSourceView('firestore')}
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                  activeView === 'firestore'
+                    ? 'bg-white text-blue-950 shadow-xs'
+                    : 'text-slate-600 hover:text-blue-950'
+                }`}
+              >
+                Nube Firestore (1 GB gratis)
+              </button>
+              <button
+                type="button"
+                onClick={() => setStorageSourceView('sql')}
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                  activeView === 'sql'
+                    ? 'bg-white text-blue-950 shadow-xs'
+                    : 'text-slate-600 hover:text-blue-950'
+                }`}
+              >
+                Cloud SQL (10 GB)
+              </button>
+            </div>
           )}
-          <span>{loading ? 'Verificando...' : 'Actualizar estado'}</span>
-        </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void runDiagnostics()}
+            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+          >
+            {loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 text-sky-300" />
+            )}
+            <span>{loading ? 'Verificando...' : 'Actualizar estado'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Overall Platform Health Banner */}
@@ -355,7 +401,7 @@ export default function TeacherSqlStatusSection() {
         className={`rounded-xl border p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 ${
           loading
             ? 'bg-slate-50 border-slate-200'
-            : allConnected
+            : primaryConnected
             ? 'bg-emerald-50/70 border-emerald-200'
             : 'bg-amber-50/70 border-amber-200'
         }`}
@@ -363,7 +409,7 @@ export default function TeacherSqlStatusSection() {
         <div className="flex items-start gap-3">
           {loading ? (
             <Loader2 className="w-5 h-5 text-sky-600 animate-spin mt-0.5 shrink-0" />
-          ) : allConnected ? (
+          ) : primaryConnected ? (
             <CheckCircle2 className="w-5 h-5 text-emerald-700 mt-0.5 shrink-0" />
           ) : (
             <AlertTriangle className="w-5 h-5 text-amber-700 mt-0.5 shrink-0" />
@@ -373,21 +419,27 @@ export default function TeacherSqlStatusSection() {
               className={`text-sm font-bold ${
                 loading
                   ? 'text-blue-950'
-                  : allConnected
+                  : primaryConnected
                   ? 'text-emerald-950'
                   : 'text-amber-950'
               }`}
             >
               {loading
-                ? 'Verificando conexiones y almacenamiento de la plataforma...'
-                : allConnected
-                ? 'Todo conectado y activo dentro de la plataforma'
-                : 'Atención: uno o más servicios no están conectados'}
+                ? 'Consultando espacio utilizado y registros guardados...'
+                : primaryConnected && sqlConnected
+                ? 'Todo conectado: guardado en la nube (Firebase Firestore + Cloud SQL)'
+                : primaryConnected
+                ? 'Conectado y guardando en la nube (Google Firebase Firestore · Plan gratuito)'
+                : 'No fue posible verificar la base de datos en la nube'}
             </p>
             <p className="text-xs text-slate-600 mt-0.5">
-              {sqlStatus?.connected
-                ? `Cloud SQL PostgreSQL ${sqlStatus.serverVersion} (${sqlStatus.databaseName}) · Latencia ${sqlStatus.latencyMs} ms`
-                : sqlStatus?.error || 'Verifica la sesión o la disponibilidad de Cloud SQL.'}
+              {primaryConnected
+                ? `Base activa: ${firestoreStorage?.databaseId} · ${totalRows} registros guardados · ${formatBytes(
+                    firestoreStorage?.storage.usedBytes ?? 0
+                  )} usados de 1.00 GB gratis${
+                    sqlConnected ? ` · Respaldo Cloud SQL activo (${sqlStatus?.latencyMs} ms)` : ''
+                  }`
+                : firestoreStorage?.error || 'Verifica tu conexión a internet o inicia sesión nuevamente.'}
             </p>
           </div>
         </div>
@@ -396,114 +448,45 @@ export default function TeacherSqlStatusSection() {
             Última verificación
           </p>
           <p className="text-xs font-mono tabular-nums text-blue-950 font-semibold mt-0.5">
-            {formatTimestamp(sqlStatus?.checkedAtIso)}
+            {formatTimestamp(lastCheckedIso)}
           </p>
         </div>
       </div>
 
-      {/* Live API Connection Configuration Card */}
-      <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Globe className="w-4 h-4 text-sky-600" />
-            <div>
-              <h3 className="text-sm font-bold text-blue-950">Conexión del servidor API</h3>
-              <p className="text-xs text-slate-500">
-                Enlaza la interfaz (por ejemplo en GitHub Pages) con el servidor Express y Cloud SQL.
-              </p>
-            </div>
-          </div>
-          <span className="text-xs font-mono text-slate-600 break-all">
-            {apiConnInfo.baseUrl ? apiConnInfo.baseUrl : 'Mismo origen (/api)'}
-          </span>
-        </div>
-
-        {isAdmin && (
-          <form onSubmit={(e) => void handleConnectApi(e)} className="space-y-3">
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="url"
-                  value={apiUrlInput}
-                  onChange={(e) => setApiUrlInput(e.target.value)}
-                  placeholder="https://tu-servidor-api.run.app"
-                  className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={savingApi}
-                className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
-              >
-                {savingApi ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wifi className="w-3.5 h-3.5" />
-                )}
-                <span>{savingApi ? 'Probando...' : 'Probar y conectar API'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={savingApi}
-                onClick={() => void handleResetApi()}
-                className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Restablecer</span>
-              </button>
-            </div>
-
-            {apiFeedback && (
-              <div
-                className={`rounded-lg px-3.5 py-2.5 text-xs border flex items-start gap-2 ${
-                  apiFeedback.type === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-amber-50 border-amber-200 text-amber-900'
-                }`}
-              >
-                {apiFeedback.type === 'ok' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                )}
-                <span>{apiFeedback.text}</span>
-              </div>
-            )}
-          </form>
-        )}
-      </section>
-
-      {/* Storage & Connection Limits Grid */}
+      {/* Storage & Summary Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* SQL Storage Card */}
+        {/* Storage Card (always populated from Firestore or Cloud SQL) */}
         <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-sky-600" />
-              <h3 className="text-sm font-bold text-blue-950">Almacenamiento SQL</h3>
+              <h3 className="text-sm font-bold text-blue-950">
+                {activeView === 'sql'
+                  ? 'Almacenamiento Cloud SQL'
+                  : 'Almacenamiento en la nube (Firebase Firestore)'}
+              </h3>
             </div>
             <span
               className={`text-xs font-semibold ${
-                sqlStatus?.connected ? 'text-emerald-700' : 'text-amber-700'
+                activeConnected ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
-              {sqlStatus?.connected ? 'Activo' : 'Sin conexión'}
+              {activeConnected ? 'Activo y guardando' : 'Sin conexión'}
             </span>
           </div>
 
           <div className="grid grid-cols-3 gap-3 pt-1">
             <div>
               <p className="text-[11px] text-slate-500 uppercase tracking-wide font-semibold">
-                Usado
+                Gastado / Usado
               </p>
               <p className="text-lg font-bold font-mono tabular-nums text-blue-950 mt-0.5">
-                {sqlStatus?.connected ? formatBytes(storageUsed) : '—'}
+                {activeConnected ? formatBytes(storageUsed) : '—'}
               </p>
             </div>
             <div>
               <p className="text-[11px] text-slate-500 uppercase tracking-wide font-semibold">
-                Límite SQL
+                Capacidad total
               </p>
               <p className="text-lg font-bold font-mono tabular-nums text-blue-950 mt-0.5">
                 {formatBytes(storageLimit)}
@@ -514,7 +497,7 @@ export default function TeacherSqlStatusSection() {
                 Disponible
               </p>
               <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-0.5">
-                {sqlStatus?.connected ? formatBytes(storageAvailable) : '—'}
+                {activeConnected ? formatBytes(storageAvailable) : '—'}
               </p>
             </div>
           </div>
@@ -523,7 +506,11 @@ export default function TeacherSqlStatusSection() {
             <div className="flex items-center justify-between text-xs">
               <span className="text-slate-600 font-medium">Capacidad utilizada</span>
               <span className="font-mono tabular-nums font-bold text-blue-950">
-                {sqlStatus?.connected ? `${storagePercent.toFixed(2)}%` : '—'}
+                {activeConnected
+                  ? storageUsed > 0 && storagePercent < 0.01
+                    ? '< 0.01%'
+                    : `${storagePercent.toFixed(2)}%`
+                  : '—'}
               </span>
             </div>
             <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
@@ -536,20 +523,34 @@ export default function TeacherSqlStatusSection() {
                     : 'bg-sky-600'
                 }`}
                 style={{
-                  width: `${sqlStatus?.connected ? Math.max(storageUsed > 0 ? 2 : 0, Math.min(100, storagePercent)) : 0}%`,
+                  width: `${
+                    activeConnected
+                      ? Math.max(storageUsed > 0 ? 2 : 0, Math.min(100, storagePercent))
+                      : 0
+                  }%`,
                 }}
               />
             </div>
-            <p className="text-[11px] text-slate-500">
-              Medición real con <span className="font-mono">pg_database_size</span> sobre la base{' '}
-              <span className="font-mono text-slate-700">
-                {sqlStatus?.databaseName ?? 'postgres'}
-              </span>
-              .
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {activeView === 'sql' ? (
+                <>
+                  Medición real con <span className="font-mono">pg_database_size</span> sobre{' '}
+                  <span className="font-mono text-slate-700">
+                    {sqlStatus?.databaseName ?? 'postgres'}
+                  </span>
+                  .
+                </>
+              ) : (
+                <>
+                  Toda la información de la página se guarda automáticamente en{' '}
+                  <span className="font-semibold text-blue-950">Google Firebase Firestore</span>{' '}
+                  (cuota gratuita de 1.00 GB, funciona en GitHub Pages sin servidor adicional).
+                </>
+              )}
             </p>
           </div>
 
-          {sqlStatus?.connected && (storagePercent >= 85 || sqlStatus.maintenanceActive) && (
+          {activeConnected && (storagePercent >= 85 || (activeView === 'sql' && sqlStatus?.maintenanceActive)) && (
             <div
               role="alert"
               className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 flex items-start gap-2.5 text-xs text-red-900"
@@ -560,73 +561,185 @@ export default function TeacherSqlStatusSection() {
                   Alerta de capacidad crítica ({storagePercent.toFixed(2)}% utilizado)
                 </p>
                 <p className="leading-relaxed">
-                  Se superó el umbral del 85% de almacenamiento en Cloud SQL. El panel docente
-                  continúa operando con normalidad para gestionar cursos y liberar espacio o
-                  ampliar la cuota de base de datos.
+                  Se superó el umbral del 85% de almacenamiento. Libera registros antiguos o amplía
+                  la cuota de base de datos.
                 </p>
               </div>
             </div>
           )}
         </section>
 
-        {/* SQL Connections Limit Card */}
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Wifi className="w-4 h-4 text-sky-600" />
-              <h3 className="text-sm font-bold text-blue-950">Conexiones SQL y límites</h3>
+        {/* Right Card: Real Records Summary (Firestore) OR Live PostgreSQL Connections (Cloud SQL) */}
+        {activeView === 'sql' ? (
+          <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Wifi className="w-4 h-4 text-sky-600" />
+                <h3 className="text-sm font-bold text-blue-950">Conexiones SQL y límites</h3>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-600">
+                {sqlStatus?.connected ? `${sqlStatus.latencyMs} ms` : '—'}
+              </span>
             </div>
-            <span className="text-xs font-mono tabular-nums text-slate-600">
-              {sqlStatus?.connected ? `${sqlStatus.latencyMs} ms` : '—'}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-700 font-semibold">
+                  Servidor PostgreSQL ({serverConnActive} activa{serverConnActive === 1 ? '' : 's'})
+                </span>
+                <span className="font-mono tabular-nums font-bold text-blue-950">
+                  {sqlStatus?.connected ? `${serverConnTotal} / ${serverConnMax} máx.` : '—'}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    serverConnPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-600'
+                  }`}
+                  style={{
+                    width: `${
+                      sqlStatus?.connected ? Math.max(serverConnTotal > 0 ? 3 : 0, serverConnPercent) : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1 border-t border-slate-100">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-700 font-semibold">
+                  Pool de la aplicación ({poolIdle} en reposo · {poolWaiting} en espera)
+                </span>
+                <span className="font-mono tabular-nums font-bold text-blue-950">
+                  {sqlStatus?.connected ? `${poolTotal} / ${poolMax} máx.` : '—'}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-sky-600 transition-all"
+                  style={{
+                    width: `${sqlStatus?.connected ? Math.max(poolTotal > 0 ? 5 : 0, poolPercent) : 0}%`,
+                  }}
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Límite del servidor (<span className="font-mono">max_connections</span>) y límite del pool local de Node.js.
+              </p>
+            </div>
+          </section>
+        ) : (
+          <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-sky-600" />
+                <h3 className="text-sm font-bold text-blue-950">
+                  Resumen de datos guardados en la nube
+                </h3>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-600">
+                {firestoreConnected ? `${firestoreStorage?.latencyMs} ms` : '—'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Registros totales
+                </p>
+                <p className="text-xl font-bold font-mono tabular-nums text-blue-950 mt-0.5">
+                  {firestoreConnected ? totalRows : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Tablas monitoreadas
+                </p>
+                <p className="text-xl font-bold font-mono tabular-nums text-blue-950 mt-0.5">
+                  {activeTables.length}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-sky-100 bg-sky-50/60 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
+              <p className="font-semibold text-blue-950 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                <span>¿Dónde se guarda la información de esta página?</span>
+              </p>
+              <p className="leading-relaxed">
+                Cada curso, estudiante, profesor, actividad, entrega y calificación se guarda al
+                instante en <span className="font-mono text-blue-950">{firestoreStorage?.projectId || 'Firebase'}</span>{' '}
+                (base <span className="font-mono text-blue-950">{firestoreStorage?.databaseId}</span>),
+                con persistencia permanente y gratuita incluso desde GitHub Pages.
+              </p>
+            </div>
+          </section>
+        )}
+      </div>
+
+      {/* Tables Breakdown (ALWAYS visible with real counts & byte sizes!) */}
+      {activeTables.length > 0 && (
+        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-blue-950">
+                Desglose de tablas y espacio ocupado ({activeTables.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Total de registros guardados:{' '}
+                <span className="font-mono font-semibold text-blue-950 tabular-nums">
+                  {totalRows}
+                </span>{' '}
+                · Total ocupado:{' '}
+                <span className="font-mono font-semibold text-blue-950 tabular-nums">
+                  {formatBytes(totalBytesInTables)}
+                </span>
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-sky-700">
+              {activeView === 'sql' ? 'Origen: Cloud SQL' : 'Origen: Firebase Firestore'}
             </span>
           </div>
 
-          {/* PostgreSQL Server Connections */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-700 font-semibold">
-                Servidor PostgreSQL ({serverConnActive} activa{serverConnActive === 1 ? '' : 's'})
-              </span>
-              <span className="font-mono tabular-nums font-bold text-blue-950">
-                {sqlStatus?.connected ? `${serverConnTotal} / ${serverConnMax} máx.` : '—'}
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  serverConnPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-600'
-                }`}
-                style={{
-                  width: `${sqlStatus?.connected ? Math.max(serverConnTotal > 0 ? 3 : 0, serverConnPercent) : 0}%`,
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Application Pool Connections */}
-          <div className="space-y-1.5 pt-1 border-t border-slate-100">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-700 font-semibold">
-                Pool de la aplicación ({poolIdle} en reposo · {poolWaiting} en espera)
-              </span>
-              <span className="font-mono tabular-nums font-bold text-blue-950">
-                {sqlStatus?.connected ? `${poolTotal} / ${poolMax} máx.` : '—'}
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-sky-600 transition-all"
-                style={{
-                  width: `${sqlStatus?.connected ? Math.max(poolTotal > 0 ? 5 : 0, poolPercent) : 0}%`,
-                }}
-              />
-            </div>
-            <p className="text-[11px] text-slate-500">
-              Límite del servidor (<span className="font-mono">max_connections</span>) y límite del pool local de Node.js.
-            </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+                  <th className="py-2.5 px-5 font-semibold">Tabla / Colección</th>
+                  <th className="py-2.5 px-4 font-semibold">Información guardada</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Registros</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Espacio usado</th>
+                  <th className="py-2.5 px-5 font-semibold text-right">% del total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activeTables.map((t) => {
+                  const share =
+                    totalBytesInTables > 0
+                      ? Math.round((t.totalBytes / totalBytesInTables) * 1000) / 10
+                      : 0;
+                  return (
+                    <tr key={t.tableName} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-5 font-mono text-xs font-semibold text-blue-950 whitespace-nowrap">
+                        {t.tableName}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-600">{t.label}</td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-right tabular-nums font-semibold text-blue-950">
+                        {t.rowCount}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-right tabular-nums text-slate-700 whitespace-nowrap">
+                        {formatBytes(t.totalBytes)}
+                      </td>
+                      <td className="py-2.5 px-5 font-mono text-xs text-right tabular-nums text-slate-600 whitespace-nowrap">
+                        {share.toFixed(1)}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </section>
-      </div>
+      )}
 
       {/* Platform Services Connectivity Checklist */}
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -643,32 +756,40 @@ export default function TeacherSqlStatusSection() {
         <div className="divide-y divide-slate-100">
           {[
             {
-              icon: Database,
-              active: Boolean(sqlStatus?.connected),
-              label: 'Cloud SQL (PostgreSQL)',
-              detail: sqlStatus?.connected
-                ? `Conectado a ${sqlStatus.databaseName} · PostgreSQL ${sqlStatus.serverVersion}`
-                : sqlStatus?.error || 'Desconectado',
-              latencyMs: sqlStatus?.latencyMs,
-            },
-            {
               icon: Server,
-              active: Boolean(firestoreCheck?.active),
-              label: firestoreCheck?.label ?? 'Base documental Firestore',
-              detail: firestoreCheck?.detail ?? 'Pendiente de verificación',
-              latencyMs: firestoreCheck?.latencyMs,
+              active: firestoreConnected,
+              optional: false,
+              label: 'Base de datos principal (Firebase Firestore)',
+              detail: firestoreConnected
+                ? `Activa y guardando (${totalRows} registros · ${formatBytes(
+                    firestoreStorage?.storage.usedBytes ?? 0
+                  )} usados)`
+                : firestoreStorage?.error || 'Desconectada',
+              latencyMs: firestoreStorage?.latencyMs,
             },
             {
               icon: ShieldCheck,
               active: Boolean(authCheck?.active),
+              optional: false,
               label: authCheck?.label ?? 'Autenticación Firebase',
               detail: authCheck?.detail ?? 'Pendiente de verificación',
               latencyMs: authCheck?.latencyMs,
             },
             {
+              icon: Database,
+              active: sqlConnected,
+              optional: !sqlConnected,
+              label: 'Respaldo Cloud SQL (PostgreSQL · opcional)',
+              detail: sqlConnected
+                ? `Conectado a ${sqlStatus?.databaseName} · PostgreSQL ${sqlStatus?.serverVersion}`
+                : 'Opcional · El campus ya opera al 100% con el almacenamiento gratuito de Firestore',
+              latencyMs: sqlConnected ? sqlStatus?.latencyMs : undefined,
+            },
+            {
               icon: Wifi,
               active: Boolean(apiCheck?.active),
-              label: apiCheck?.label ?? 'Servidor API de la plataforma',
+              optional: Boolean(apiCheck?.optional),
+              label: apiCheck?.label ?? 'Servidor API externo (opcional)',
               detail: apiCheck?.detail ?? 'Pendiente de verificación',
               latencyMs: apiCheck?.latencyMs,
             },
@@ -697,6 +818,11 @@ export default function TeacherSqlStatusSection() {
                       <CheckCircle2 className="w-4 h-4" />
                       Conectado y activo
                     </span>
+                  ) : service.optional ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700">
+                      <Cloud className="w-4 h-4" />
+                      Opcional (Firestore activo)
+                    </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
                       <XCircle className="w-4 h-4" />
@@ -710,53 +836,89 @@ export default function TeacherSqlStatusSection() {
         </div>
       </section>
 
-      {/* SQL Tables Breakdown */}
-      {sqlStatus?.connected && sqlStatus.tables && sqlStatus.tables.length > 0 && (
+      {/* Optional External API Connection Card (Collapsible for Admins) */}
+      {isAdmin && (
         <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-blue-950">
-                Desglose de tablas SQL ({sqlStatus.tables.length})
-              </h3>
-              <p className="text-xs text-slate-500">
-                Total de registros sincronizados:{' '}
-                <span className="font-mono font-semibold text-blue-950 tabular-nums">
-                  {totalSqlRows}
-                </span>
-              </p>
+          <button
+            type="button"
+            onClick={() => setShowApiConfig((prev) => !prev)}
+            className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-sky-600" />
+              <div>
+                <h3 className="text-sm font-bold text-blue-950">
+                  Conexión de servidor API / Cloud SQL externo (opcional)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Solo necesario si además deseas sincronizar una copia en un servidor PostgreSQL propio.
+                </p>
+              </div>
             </div>
-          </div>
+            <div className="flex items-center gap-2 text-xs font-semibold text-sky-700">
+              <span className="font-mono text-slate-500 hidden sm:inline">
+                {apiConnInfo.baseUrl ? apiConnInfo.baseUrl : 'Mismo origen (/api)'}
+              </span>
+              {showApiConfig ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </div>
+          </button>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-                  <th className="py-2.5 px-5 font-semibold">Tabla SQL</th>
-                  <th className="py-2.5 px-4 font-semibold">Descripción</th>
-                  <th className="py-2.5 px-4 font-semibold text-right">Registros</th>
-                  <th className="py-2.5 px-5 font-semibold text-right">Tamaño en disco</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sqlStatus.tables.map((t) => (
-                  <tr key={t.tableName} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-5 font-mono text-xs font-semibold text-blue-950 whitespace-nowrap">
-                      {t.tableName}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs text-slate-600">
-                      {TABLE_LABELS[t.tableName] ?? t.tableName}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-right tabular-nums font-semibold text-blue-950">
-                      {t.rowCount}
-                    </td>
-                    <td className="py-2.5 px-5 font-mono text-xs text-right tabular-nums text-slate-700 whitespace-nowrap">
-                      {formatBytes(t.totalBytes)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {showApiConfig && (
+            <div className="px-5 pb-5 pt-2 border-t border-slate-100">
+              <form onSubmit={(e) => void handleConnectApi(e)} className="space-y-3">
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="url"
+                      value={apiUrlInput}
+                      onChange={(e) => setApiUrlInput(e.target.value)}
+                      placeholder="https://tu-servidor-api.run.app"
+                      className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingApi}
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shrink-0"
+                  >
+                    {savingApi ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Wifi className="w-3.5 h-3.5" />
+                    )}
+                    <span>{savingApi ? 'Probando...' : 'Probar y conectar API'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingApi}
+                    onClick={() => void handleResetApi()}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restablecer</span>
+                  </button>
+                </div>
+
+                {apiFeedback && (
+                  <div
+                    className={`rounded-lg px-3.5 py-2.5 text-xs border flex items-start gap-2 ${
+                      apiFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    {apiFeedback.type === 'ok' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    )}
+                    <span>{apiFeedback.text}</span>
+                  </div>
+                )}
+              </form>
+            </div>
+          )}
         </section>
       )}
 
