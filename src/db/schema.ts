@@ -28,6 +28,10 @@ export const campusUsers = pgTable('campus_users', {
   accountStatus: text('account_status').notNull().default('pending'),
   program: text('program').notNull().default(''),
   bio: text('bio').notNull().default(''),
+  assignedCourseIdsJson: text('assigned_course_ids_json').notNull().default('[]'),
+  allowedPanelsJson: text('allowed_panels_json').notNull().default('[]'),
+  passwordSalt: text('password_salt').notNull().default(''),
+  passwordHash: text('password_hash').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -50,6 +54,24 @@ export const campusCourses = pgTable('campus_courses', {
   startDate: text('start_date').notNull().default(''),
   endDate: text('end_date').notNull().default(''),
   createdBy: text('created_by').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const courseLessons = pgTable('course_lessons', {
+  id: text('id').primaryKey(),
+  courseId: text('course_id')
+    .notNull()
+    .references(() => campusCourses.id, { onDelete: 'cascade' }),
+  order: integer('order').notNull().default(1),
+  title: text('title').notNull(),
+  moduleTitle: text('module_title').notNull().default('Módulo 1'),
+  durationMinutes: integer('duration_minutes').notNull().default(15),
+  content: text('content').notNull().default(''),
+  videoUrl: text('video_url').notNull().default(''),
+  quizQuestion: text('quiz_question').notNull().default(''),
+  quizOptionsJson: text('quiz_options_json').notNull().default('[]'),
+  quizCorrectIndex: integer('quiz_correct_index').notNull().default(-1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -141,10 +163,82 @@ export const teacherAuditLogs = pgTable('teacher_audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const accountRecoveryRequests = pgTable('account_recovery_requests', {
+  id: text('id').primaryKey(),
+  referenceCode: text('reference_code').notNull(),
+  uid: text('uid').notNull(),
+  cedula: text('cedula').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  contactEmail: text('contact_email').notNull(),
+  codeSalt: text('code_salt').notNull(),
+  codeHash: text('code_hash').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  status: text('status').notNull().default('code_sent'),
+  expiresAt: timestamp('expires_at').notNull(),
+  verifiedAt: timestamp('verified_at'),
+  resetTokenHash: text('reset_token_hash').notNull().default(''),
+  resetTokenExpiresAt: timestamp('reset_token_expires_at'),
+  resolvedAt: timestamp('resolved_at'),
+  resolvedByName: text('resolved_by_name').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const registrationEmailVerifications = pgTable('registration_email_verifications', {
+  id: text('id').primaryKey(),
+  cedula: text('cedula').notNull(),
+  contactEmail: text('contact_email').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  codeSalt: text('code_salt').notNull(),
+  codeHash: text('code_hash').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  maxAttempts: integer('max_attempts').notNull().default(3),
+  status: text('status').notNull().default('pending'),
+  expiresAt: timestamp('expires_at').notNull(),
+  verifiedAt: timestamp('verified_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const loginEmailCodes = pgTable('login_email_codes', {
+  id: text('id').primaryKey(),
+  uid: text('uid').notNull(),
+  cedula: text('cedula').notNull(),
+  contactEmail: text('contact_email').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  codeSalt: text('code_salt').notNull(),
+  codeHash: text('code_hash').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  maxAttempts: integer('max_attempts').notNull().default(5),
+  status: text('status').notNull().default('pending'),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const campusSessions = pgTable('campus_sessions', {
+  id: text('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  uid: text('uid').notNull(),
+  cedula: text('cedula').notNull(),
+  email: text('email').notNull(),
+  userAgent: text('user_agent').notNull().default(''),
+  ipAddress: text('ip_address').notNull().default(''),
+  expiresAt: timestamp('expires_at').notNull(),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const campusCoursesRelations = relations(campusCourses, ({ many }) => ({
+  lessons: many(courseLessons),
   structureNodes: many(courseStructureNodes),
   panelEntries: many(coursePanelEntries),
   enrollments: many(campusEnrollments),
+}));
+
+export const courseLessonsRelations = relations(courseLessons, ({ one }) => ({
+  course: one(campusCourses, {
+    fields: [courseLessons.courseId],
+    references: [campusCourses.id],
+  }),
 }));
 
 export const courseStructureNodesRelations = relations(courseStructureNodes, ({ one }) => ({

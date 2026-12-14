@@ -88,6 +88,12 @@ export function setRuntimeApiBaseUrl(rawUrl: string): string {
 export type ApiConnectionSource = 'runtime' | 'env' | 'default_cloud_run' | 'same_origin';
 
 export function getApiConnectionInfo(): { baseUrl: string; source: ApiConnectionSource } {
+  // On full-stack hosts (AI Studio dev/preview, Cloud Run, localhost), the Express API is
+  // running on this exact origin — never hijack /api/* with a stale remote URL cached for GitHub Pages.
+  if (!isStaticHostingEnvironment()) {
+    return { baseUrl: '', source: 'same_origin' };
+  }
+
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
   if (runtimeApiBaseUrl && runtimeApiBaseUrl !== currentOrigin) {
@@ -95,17 +101,10 @@ export function getApiConnectionInfo(): { baseUrl: string; source: ApiConnection
   }
 
   if (BUILD_API_BASE_URL && BUILD_API_BASE_URL !== currentOrigin) {
-    // Only apply build-time remote URL on static hosting or when explicitly targeting another host
-    if (isStaticHostingEnvironment()) {
-      return { baseUrl: BUILD_API_BASE_URL, source: 'env' };
-    }
+    return { baseUrl: BUILD_API_BASE_URL, source: 'env' };
   }
 
-  if (isStaticHostingEnvironment()) {
-    return { baseUrl: DEFAULT_CLOUD_RUN_API_URL, source: 'default_cloud_run' };
-  }
-
-  return { baseUrl: '', source: 'same_origin' };
+  return { baseUrl: DEFAULT_CLOUD_RUN_API_URL, source: 'default_cloud_run' };
 }
 
 export function getApiBaseUrl(): string {

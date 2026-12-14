@@ -1,9 +1,22 @@
+import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
+import { getActiveCampusSessionByTokenHash } from '../db/campusQueries.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 
+export interface AuthenticatedPrincipal {
+  uid: string;
+  email: string;
+  cedula?: string;
+  authSource: 'campus_session' | 'firebase';
+  sessionTokenHash?: string;
+}
+
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: AuthenticatedPrincipal;
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export const requireAuth = async (
@@ -23,11 +36,41 @@ export const requireAuth = async (
     return;
   }
 
+  if (token.startsWith('ulep_')) {
+    try {
+      const tokenHash = hashSessionToken(token);
+      const session = await getActiveCampusSessionByTokenHash(tokenHash);
+      if (!session) {
+        res.status(401).json({ error: 'Sesión expirada o inválida. Inicia sesión con un nuevo código.' });
+        return;
+      }
+      req.user = {
+        uid: session.uid,
+        email: session.email,
+        cedula: session.cedula,
+        authSource: 'campus_session',
+        sessionTokenHash: tokenHash,
+      };
+      next();
+      return;
+    } catch (error) {
+      console.error('Error verifying campus session token:', error);
+      res.status(401).json({ error: 'No fue posible validar tu sesión.' });
+      return;
+    }
+  }
+
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    const decoded = await adminAuth.verifyIdToken(token);
+    req.user = {
+      uid: decoded.uid,
+      email: decoded.email ?? '',
+      authSource: 'firebase',
+    };
     next();
   } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
+    console.error('Error verifying auth token:', error);
     res.status(401).json({ error: 'Unauthorized: Invalid token' });
   }
 };
+

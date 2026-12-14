@@ -27,7 +27,7 @@ import {
   listCourses,
   listUserEnrollments,
 } from '../campus/firestoreCampus';
-import { fetchSqlSystemStatus } from '../campus/sqlSync';
+import { fetchSqlSystemStatus, syncUsersBatchToSql } from '../campus/sqlSync';
 import type {
   CampusCourse,
   CampusEnrollment,
@@ -116,6 +116,7 @@ export default function CampusWorkspace({
     try {
       const loaded = await listCampusUsers();
       setAdminUsers(loaded);
+      syncUsersBatchToSql(loaded);
     } finally {
       setLoadingAdminUsers(false);
     }
@@ -134,6 +135,7 @@ export default function CampusWorkspace({
       if (isStaff) {
         const loadedUsers = await listCampusUsers();
         setAdminUsers(loadedUsers);
+        syncUsersBatchToSql(loadedUsers);
       }
     } finally {
       setLoadingData(false);

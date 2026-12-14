@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   Check,
-  Eye,
-  EyeOff,
   LayoutGrid,
   Loader2,
   Pencil,
@@ -14,7 +12,6 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { evaluatePasswordPolicy } from '../../campus/firebase';
 import type { CreateTeacherPayload, TeacherAccessPayload } from '../../campus/firestoreCampus';
 import {
   ASSIGNABLE_TEACHER_PANELS,
@@ -60,7 +57,6 @@ export default function TeacherTeachersSection({
   const [phone, setPhone] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
 
   // Promote existing user state
   const [promoteUserUid, setPromoteUserUid] = useState('');
@@ -106,8 +102,6 @@ export default function TeacherTeachersSection({
     [users]
   );
 
-  const passwordChecks = useMemo(() => evaluatePasswordPolicy(password), [password]);
-
   const toggleCourse = (
     courseId: string,
     list: string[],
@@ -138,10 +132,8 @@ export default function TeacherTeachersSection({
         setFormError('Ingresa el primer nombre y primer apellido del profesor.');
         return;
       }
-      if (!passwordChecks.isValid) {
-        setFormError(
-          'La contraseña debe tener al menos 8 caracteres, mayúscula, minúscula, número y símbolo.'
-        );
+      if (password.length < 6) {
+        setFormError('Define una contraseña inicial de al menos 6 caracteres para el profesor.');
         return;
       }
       await onCreateTeacher({
@@ -390,38 +382,18 @@ export default function TeacherTeachersSection({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Contraseña de acceso *
+                  Contraseña inicial *
                 </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    maxLength={128}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Mín. 8 caracteres seguros"
-                    className="w-full min-h-[40px] pl-3 pr-9 rounded-lg border border-slate-300 text-sm text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-blue-950 cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {password.length > 0 && (
-                  <p
-                    className={`text-[11px] mt-1 font-medium ${
-                      passwordChecks.isValid ? 'text-emerald-700' : 'text-amber-700'
-                    }`}
-                  >
-                    {passwordChecks.isValid
-                      ? 'Contraseña segura lista'
-                      : 'Requiere 8+ caracteres, mayúscula, minúscula, número y símbolo.'}
-                  </p>
-                )}
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  maxLength={128}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 text-sm text-blue-950 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
               </div>
             </div>
           ) : (

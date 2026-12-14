@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  KeyRound,
   Loader2,
+  RefreshCw,
   Search,
   Trash2,
   UserCheck,
@@ -14,6 +16,11 @@ import {
   deleteCampusUserAdmin,
   updateUserAccountStatus,
 } from '../campus/firestoreCampus';
+import {
+  fetchSqlRecoveryRequests,
+  resolveSqlRecoveryRequestApi,
+  type SqlRecoveryRequest,
+} from '../campus/sqlSync';
 import type { AccountStatus, CampusUserProfile } from '../campus/types';
 import ExpandableBox from './ExpandableBox';
 
@@ -35,6 +42,61 @@ export default function CampusAdminApprovalsView({
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  // Verified Resend account recovery queue
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false);
+  const [recoveryLoading, setRecoveryLoading] = useState(true);
+  const [recoveryRequests, setRecoveryRequests] = useState<SqlRecoveryRequest[]>([]);
+  const [busyRecoveryId, setBusyRecoveryId] = useState<string | null>(null);
+
+  const loadRecoveryRequests = useCallback(async () => {
+    setRecoveryLoading(true);
+    try {
+      const res = await fetchSqlRecoveryRequests();
+      setRecoveryAvailable(res.available);
+      setRecoveryRequests(res.requests);
+    } finally {
+      setRecoveryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRecoveryRequests();
+  }, [loadRecoveryRequests]);
+
+  const handleResolveRecovery = async (req: SqlRecoveryRequest) => {
+    if (busyRecoveryId) return;
+    setBusyRecoveryId(req.id);
+    setFeedback(null);
+    try {
+      const result = await resolveSqlRecoveryRequestApi(req.id);
+      if (!result.ok || !result.request) {
+        setFeedback({
+          tone: 'err',
+          text: result.error || 'No se pudo marcar la recuperación como resuelta.',
+        });
+        return;
+      }
+      setRecoveryRequests((prev) =>
+        prev.map((item) => (item.id === req.id ? result.request! : item))
+      );
+      setFeedback({
+        tone: 'ok',
+        text: `Solicitud de recuperación ${req.referenceCode} (${req.displayName}) marcada como resuelta.`,
+      });
+    } finally {
+      setBusyRecoveryId(null);
+    }
+  };
+
+  const verifiedRecoveryList = useMemo(
+    () => recoveryRequests.filter((r) => r.status === 'verified' || r.status === 'resolved'),
+    [recoveryRequests]
+  );
+  const pendingVerifiedRecoveries = useMemo(
+    () => recoveryRequests.filter((r) => r.status === 'verified').length,
+    [recoveryRequests]
+  );
 
   const studentAccounts = useMemo(
     () => users.filter((u) => u.role === 'student'),
@@ -373,6 +435,128 @@ export default function CampusAdminApprovalsView({
           })}
           </div>
         </ExpandableBox>
+      )}
+
+      {/* Verified Resend Account Recovery Queue */}
+      {recoveryAvailable && (
+        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="w-4 h-4 text-sky-600 mt-1 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-blue-950">
+                  Recuperación de cuentas verificadas por correo (Resend)
+                  {pendingVerifiedRecoveries > 0 && (
+                    <span className="ml-2 font-mono text-xs text-amber-700">
+                      · {pendingVerifiedRecoveries} pendiente
+                      {pendingVerifiedRecoveries === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Solicitudes donde el usuario validó su identidad digitando el código único de 6
+                  dígitos enviado a su correo registrado.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={recoveryLoading}
+              onClick={() => void loadRecoveryRequests()}
+              className="min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-60 text-xs font-semibold text-blue-950 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {recoveryLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 text-sky-600" />
+              )}
+              <span>Actualizar</span>
+            </button>
+          </div>
+
+          {recoveryLoading ? (
+            <div className="p-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+              <span>Consultando solicitudes de recuperación verificadas...</span>
+            </div>
+          ) : verifiedRecoveryList.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No hay solicitudes de recuperación de cuenta verificadas en este momento.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {verifiedRecoveryList.map((req) => {
+                const isResolved = req.status === 'resolved';
+                const isBusy = busyRecoveryId === req.id;
+                const verifiedDate = req.verifiedAt
+                  ? new Date(req.verifiedAt).toLocaleString('es-CO', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '—';
+
+                return (
+                  <div
+                    key={req.id}
+                    className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs text-slate-500">
+                        Radicado{' '}
+                        <span className="font-mono font-bold text-blue-950">
+                          {req.referenceCode}
+                        </span>{' '}
+                        · C.C.{' '}
+                        <span className="font-mono tabular-nums font-semibold text-blue-950">
+                          {req.cedula}
+                        </span>{' '}
+                        ·{' '}
+                        <span
+                          className={`font-semibold ${
+                            isResolved ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {isResolved ? 'Resuelta' : 'Identidad verificada (pendiente)'}
+                        </span>
+                      </p>
+                      <p className="text-sm font-bold text-blue-950">{req.displayName}</p>
+                      <p className="text-xs text-slate-600">
+                        {req.contactEmail} · Verificado: {verifiedDate}
+                        {isResolved && req.resolvedByName ? ` · Por: ${req.resolvedByName}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0">
+                      {isResolved ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Atendida</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleResolveRecovery(req)}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-sky-300" />
+                          )}
+                          <span>Marcar como resuelta</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

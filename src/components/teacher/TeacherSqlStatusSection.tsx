@@ -13,8 +13,10 @@ import {
   Layers,
   Link2,
   Loader2,
+  Mail,
   RefreshCw,
   RotateCcw,
+  Send,
   Server,
   ShieldCheck,
   Trash2,
@@ -44,7 +46,13 @@ import {
   saveSharedApiConfig,
   type FirestoreStorageStatus,
 } from '../../campus/firestoreCampus';
-import { fetchSqlSystemStatus, type SqlSystemStatus } from '../../campus/sqlSync';
+import {
+  fetchResendEmailStatus,
+  fetchSqlSystemStatus,
+  sendResendTestEmailApi,
+  type ResendEmailDiagnostics,
+  type SqlSystemStatus,
+} from '../../campus/sqlSync';
 
 interface ServiceCheckState {
   active: boolean;
@@ -57,6 +65,7 @@ interface ServiceCheckState {
 const TABLE_LABELS: Record<string, string> = {
   campus_users: 'Usuarios del campus (estudiantes, docentes y admins)',
   campus_courses: 'Cursos y plantillas',
+  course_lessons: 'Lecciones de cursos',
   course_structure_nodes: 'Fases, actividades, guías y exámenes',
   course_panel_entries: 'Entregas, calificaciones y aportes de foro',
   campus_enrollments: 'Matrículas y progreso académico',
@@ -64,6 +73,10 @@ const TABLE_LABELS: Record<string, string> = {
   campus_teacher_notes: 'Notas privadas docentes',
   teacher_audit_logs: 'Bitácora de auditoría',
   campus_teacher_audit_logs: 'Bitácora de auditoría',
+  login_email_codes: 'Códigos de inicio de sesión (6 dígitos)',
+  campus_sessions: 'Sesiones activas del campus',
+  account_recovery_requests: 'Solicitudes de recuperación (Resend)',
+  registration_email_verifications: 'Verificaciones de correo en registro',
 };
 
 function formatBytes(bytes: number): string {
@@ -124,6 +137,13 @@ export default function TeacherSqlStatusSection() {
   const [errorCategoryFilter, setErrorCategoryFilter] = useState<'all' | PlatformErrorCategory>(
     'all'
   );
+  const [resendStatus, setResendStatus] = useState<ResendEmailDiagnostics | null>(null);
+  const [testEmailTo, setTestEmailTo] = useState('grupoulep@gmail.com');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailFeedback, setTestEmailFeedback] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setPlatformErrors(listPlatformErrors());
@@ -186,17 +206,22 @@ export default function TeacherSqlStatusSection() {
         });
       }
 
-      // 4. Optional Cloud SQL (PostgreSQL) live storage check
+      // 4. Optional Cloud SQL (PostgreSQL) & Resend email diagnostics
       if (currentUser && apiReachable) {
         try {
-          const data = await fetchSqlSystemStatus();
+          const [data, emailDiag] = await Promise.all([
+            fetchSqlSystemStatus(),
+            fetchResendEmailStatus(),
+          ]);
           setSqlStatus(data);
+          setResendStatus(emailDiag);
         } catch {
           setSqlStatus({
             connected: false,
             checkedAtIso: new Date().toISOString(),
             error: 'Respaldo opcional Cloud SQL no conectado.',
           });
+          setResendStatus(null);
         }
       } else {
         setSqlStatus({
@@ -204,6 +229,7 @@ export default function TeacherSqlStatusSection() {
           checkedAtIso: new Date().toISOString(),
           error: 'Opcional · Los datos principales están activos en Firebase Firestore.',
         });
+        setResendStatus(null);
       }
     } finally {
       setLoading(false);
@@ -280,6 +306,31 @@ export default function TeacherSqlStatusSection() {
       });
     } finally {
       setSavingApi(false);
+    }
+  };
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sendingTestEmail) return;
+    setSendingTestEmail(true);
+    setTestEmailFeedback(null);
+    try {
+      const res = await sendResendTestEmailApi(testEmailTo.trim());
+      if (!res.ok) {
+        setTestEmailFeedback({
+          tone: 'err',
+          text: res.error || 'No se pudo enviar el correo de prueba.',
+        });
+        return;
+      }
+      setTestEmailFeedback({
+        tone: 'ok',
+        text: res.message || 'Correo de prueba enviado correctamente.',
+      });
+      const updatedDiag = await fetchResendEmailStatus();
+      if (updatedDiag) setResendStatus(updatedDiag);
+    } finally {
+      setSendingTestEmail(false);
     }
   };
 
@@ -835,6 +886,140 @@ export default function TeacherSqlStatusSection() {
           })}
         </div>
       </section>
+
+      {/* Resend Email Delivery Diagnostics */}
+      {resendStatus && (
+        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-sky-600" />
+              <div>
+                <h3 className="text-sm font-bold text-blue-950">
+                  Estado real de envío de correos (Resend)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Remitente activo: <span className="font-mono text-blue-950">{resendStatus.fromEmail}</span>
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs font-semibold ${
+                resendStatus.configured && resendStatus.keyScope !== 'invalid'
+                  ? 'text-emerald-700'
+                  : 'text-red-700'
+              }`}
+            >
+              {resendStatus.keyScope === 'missing'
+                ? 'Falta RESEND_API_KEY'
+                : resendStatus.keyScope === 'invalid'
+                ? 'Clave rechazada (401)'
+                : resendStatus.keyScope === 'sending_only'
+                ? 'Activa (solo envío)'
+                : 'Conectada'}
+            </span>
+          </div>
+
+          <div className="p-5 space-y-4">
+            {resendStatus.warning && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>{resendStatus.warning}</span>
+              </div>
+            )}
+
+            {resendStatus.domains.length > 0 && (
+              <div className="text-xs space-y-1">
+                <p className="font-semibold text-slate-700">Dominios en tu cuenta Resend:</p>
+                <div className="flex flex-wrap gap-2">
+                  {resendStatus.domains.map((d) => (
+                    <span
+                      key={d.name}
+                      className={`px-2.5 py-1 rounded-md border font-mono text-[11px] ${
+                        d.status === 'verified'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-800'
+                      }`}
+                    >
+                      {d.name} · {d.status}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {resendStatus.recentEmails.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-slate-700">
+                  Últimos envíos registrados por Resend:
+                </p>
+                <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                  {resendStatus.recentEmails.map((em) => (
+                    <div
+                      key={em.id}
+                      className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-blue-950 truncate">
+                          {em.to.join(', ')} · <span className="font-normal text-slate-600">{em.subject}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 font-mono truncate">
+                          Desde: {em.from} · {formatTimestamp(em.createdAt)}
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
+                          em.lastEvent === 'delivered'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : em.lastEvent === 'bounced' || em.lastEvent === 'complained'
+                            ? 'bg-red-50 text-red-700 border border-red-200'
+                            : 'bg-sky-50 text-sky-700 border border-sky-200'
+                        }`}
+                      >
+                        {em.lastEvent}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSendTestEmail(e)} className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <input
+                type="email"
+                required
+                value={testEmailTo}
+                onChange={(e) => setTestEmailTo(e.target.value)}
+                placeholder="correo@ejemplo.com"
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-blue-950"
+              />
+              <button
+                type="submit"
+                disabled={sendingTestEmail}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {sendingTestEmail ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 text-sky-300" />
+                )}
+                <span>Enviar prueba ahora</span>
+              </button>
+            </form>
+
+            {testEmailFeedback && (
+              <div
+                className={`rounded-lg px-3.5 py-2.5 text-xs border ${
+                  testEmailFeedback.tone === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                {testEmailFeedback.text}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Optional External API Connection Card (Collapsible for Admins) */}
       {isAdmin && (

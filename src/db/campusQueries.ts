@@ -1,11 +1,16 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { db, pool } from './index.ts';
 import {
+  accountRecoveryRequests,
   campusCourses,
   campusEnrollments,
+  campusSessions,
   campusUsers,
+  courseLessons,
   coursePanelEntries,
   courseStructureNodes,
+  loginEmailCodes,
+  registrationEmailVerifications,
   teacherAuditLogs,
   teacherStudentNotes,
 } from './schema.ts';
@@ -35,6 +40,10 @@ export interface SqlUserUpsertInput {
   accountStatus?: string;
   program?: string;
   bio?: string;
+  assignedCourseIds?: string[];
+  allowedPanels?: string[];
+  passwordSalt?: string;
+  passwordHash?: string;
 }
 
 export async function getUserByUid(uid: string) {
@@ -69,6 +78,10 @@ export async function upsertCampusUser(input: SqlUserUpsertInput) {
         accountStatus: input.accountStatus ?? 'pending',
         program: input.program ?? '',
         bio: input.bio ?? '',
+        assignedCourseIdsJson: JSON.stringify(input.assignedCourseIds ?? []),
+        allowedPanelsJson: JSON.stringify(input.allowedPanels ?? []),
+        passwordSalt: input.passwordSalt ?? '',
+        passwordHash: input.passwordHash ?? '',
         createdAt: now,
         updatedAt: now,
       })
@@ -91,6 +104,14 @@ export async function upsertCampusUser(input: SqlUserUpsertInput) {
           ...(input.accountStatus !== undefined ? { accountStatus: input.accountStatus } : {}),
           ...(input.program !== undefined ? { program: input.program } : {}),
           ...(input.bio !== undefined ? { bio: input.bio } : {}),
+          ...(input.assignedCourseIds !== undefined
+            ? { assignedCourseIdsJson: JSON.stringify(input.assignedCourseIds) }
+            : {}),
+          ...(input.allowedPanels !== undefined
+            ? { allowedPanelsJson: JSON.stringify(input.allowedPanels) }
+            : {}),
+          ...(input.passwordSalt !== undefined ? { passwordSalt: input.passwordSalt } : {}),
+          ...(input.passwordHash !== undefined ? { passwordHash: input.passwordHash } : {}),
           updatedAt: now,
         },
       })
@@ -101,11 +122,70 @@ export async function upsertCampusUser(input: SqlUserUpsertInput) {
   }
 }
 
+export async function updateSqlCampusUserByUid(
+  uid: string,
+  fields: Partial<{
+    firstName: string;
+    secondName: string;
+    firstLastName: string;
+    secondLastName: string;
+    displayName: string;
+    phone: string;
+    birthDate: string;
+    issueDate: string;
+    contactEmail: string;
+    role: string;
+    accountStatus: string;
+    program: string;
+    bio: string;
+    assignedCourseIdsJson: string;
+    allowedPanelsJson: string;
+    passwordSalt: string;
+    passwordHash: string;
+  }>
+) {
+  try {
+    const rows = await db
+      .update(campusUsers)
+      .set({
+        ...fields,
+        updatedAt: new Date(),
+      })
+      .where(eq(campusUsers.uid, uid))
+      .returning();
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('updateSqlCampusUserByUid', error);
+  }
+}
+
+export async function deleteSqlCampusUser(uid: string) {
+  try {
+    await db.delete(campusSessions).where(eq(campusSessions.uid, uid));
+    await db.delete(campusUsers).where(eq(campusUsers.uid, uid));
+  } catch (error) {
+    dbError('deleteSqlCampusUser', error);
+  }
+}
+
 export async function listSqlCampusUsers() {
   try {
     return await db.select().from(campusUsers).orderBy(desc(campusUsers.createdAt)).limit(300);
   } catch (error) {
     dbError('listSqlCampusUsers', error);
+  }
+}
+
+export async function getSqlCourseById(courseId: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(campusCourses)
+      .where(eq(campusCourses.id, courseId))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getSqlCourseById', error);
   }
 }
 
@@ -208,6 +288,85 @@ export async function deleteSqlCourse(courseId: string) {
     await db.delete(campusCourses).where(eq(campusCourses.id, courseId));
   } catch (error) {
     dbError('deleteSqlCourse', error);
+  }
+}
+
+export interface SqlCourseLessonInput {
+  id: string;
+  courseId: string;
+  order: number;
+  title: string;
+  moduleTitle: string;
+  durationMinutes: number;
+  content: string;
+  videoUrl: string;
+  quizQuestion: string;
+  quizOptions: string[];
+  quizCorrectIndex: number;
+}
+
+export async function listSqlCourseLessons(courseId: string) {
+  try {
+    return await db
+      .select()
+      .from(courseLessons)
+      .where(eq(courseLessons.courseId, courseId))
+      .orderBy(asc(courseLessons.order))
+      .limit(100);
+  } catch (error) {
+    dbError('listSqlCourseLessons', error);
+  }
+}
+
+export async function upsertSqlCourseLesson(input: SqlCourseLessonInput) {
+  try {
+    const now = new Date();
+    const rows = await db
+      .insert(courseLessons)
+      .values({
+        id: input.id,
+        courseId: input.courseId,
+        order: input.order,
+        title: input.title,
+        moduleTitle: input.moduleTitle,
+        durationMinutes: input.durationMinutes,
+        content: input.content,
+        videoUrl: input.videoUrl,
+        quizQuestion: input.quizQuestion,
+        quizOptionsJson: JSON.stringify(input.quizOptions ?? []),
+        quizCorrectIndex: input.quizCorrectIndex,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: courseLessons.id,
+        set: {
+          order: input.order,
+          title: input.title,
+          moduleTitle: input.moduleTitle,
+          durationMinutes: input.durationMinutes,
+          content: input.content,
+          videoUrl: input.videoUrl,
+          quizQuestion: input.quizQuestion,
+          quizOptionsJson: JSON.stringify(input.quizOptions ?? []),
+          quizCorrectIndex: input.quizCorrectIndex,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    dbError('upsertSqlCourseLesson', error);
+  }
+}
+
+export async function deleteSqlCourseLesson(courseId: string, lessonId: string) {
+  try {
+    await db
+      .delete(courseLessons)
+      .where(and(eq(courseLessons.courseId, courseId), eq(courseLessons.id, lessonId)));
+  } catch (error) {
+    dbError('deleteSqlCourseLesson', error);
   }
 }
 
@@ -316,6 +475,10 @@ export interface SqlPanelEntryInput {
   authorRole: string;
   content: string;
   attachmentUrl: string;
+  gradeScore?: number | null;
+  gradeFeedback?: string;
+  gradedByName?: string;
+  gradedAtIso?: string;
 }
 
 export async function listSqlPanelEntries(courseId: string, viewerUid: string, isStaff: boolean) {
@@ -366,6 +529,10 @@ export async function upsertSqlPanelEntry(input: SqlPanelEntryInput) {
         authorRole: input.authorRole,
         content: input.content,
         attachmentUrl: input.attachmentUrl,
+        ...(input.gradeScore !== undefined ? { gradeScore: input.gradeScore } : {}),
+        ...(input.gradeFeedback !== undefined ? { gradeFeedback: input.gradeFeedback } : {}),
+        ...(input.gradedByName !== undefined ? { gradedByName: input.gradedByName } : {}),
+        ...(input.gradedAtIso !== undefined ? { gradedAtIso: input.gradedAtIso } : {}),
         createdAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -441,6 +608,19 @@ export interface SqlEnrollmentInput {
   progressPercent: number;
 }
 
+export async function getSqlEnrollmentById(enrollmentId: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(campusEnrollments)
+      .where(eq(campusEnrollments.id, enrollmentId))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getSqlEnrollmentById', error);
+  }
+}
+
 export async function listSqlEnrollments(viewerUid: string, isStaff: boolean) {
   try {
     if (isStaff) {
@@ -497,6 +677,26 @@ export async function upsertSqlEnrollment(input: SqlEnrollmentInput) {
   }
 }
 
+export async function deleteSqlEnrollment(enrollmentId: string) {
+  try {
+    await db.delete(campusEnrollments).where(eq(campusEnrollments.id, enrollmentId));
+  } catch (error) {
+    dbError('deleteSqlEnrollment', error);
+  }
+}
+
+export async function listSqlTeacherNotes() {
+  try {
+    return await db
+      .select()
+      .from(teacherStudentNotes)
+      .orderBy(desc(teacherStudentNotes.createdAt))
+      .limit(200);
+  } catch (error) {
+    dbError('listSqlTeacherNotes', error);
+  }
+}
+
 export async function insertSqlTeacherNote(input: {
   id: string;
   studentId: string;
@@ -519,6 +719,26 @@ export async function insertSqlTeacherNote(input: {
     return rows[0] ?? null;
   } catch (error) {
     dbError('insertSqlTeacherNote', error);
+  }
+}
+
+export async function deleteSqlTeacherNote(noteId: string) {
+  try {
+    await db.delete(teacherStudentNotes).where(eq(teacherStudentNotes.id, noteId));
+  } catch (error) {
+    dbError('deleteSqlTeacherNote', error);
+  }
+}
+
+export async function listSqlAuditLogs() {
+  try {
+    return await db
+      .select()
+      .from(teacherAuditLogs)
+      .orderBy(desc(teacherAuditLogs.createdAt))
+      .limit(200);
+  } catch (error) {
+    dbError('listSqlAuditLogs', error);
   }
 }
 
@@ -632,11 +852,16 @@ export interface SqlSystemStatusResult {
 const KNOWN_CAMPUS_TABLES = [
   'campus_users',
   'campus_courses',
+  'course_lessons',
   'course_structure_nodes',
   'course_panel_entries',
   'campus_enrollments',
   'teacher_student_notes',
   'teacher_audit_logs',
+  'login_email_codes',
+  'campus_sessions',
+  'registration_email_verifications',
+  'account_recovery_requests',
 ] as const;
 
 export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
@@ -674,6 +899,8 @@ export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
       UNION ALL
       SELECT 'campus_courses', COUNT(*)::int FROM campus_courses
       UNION ALL
+      SELECT 'course_lessons', COUNT(*)::int FROM course_lessons
+      UNION ALL
       SELECT 'course_structure_nodes', COUNT(*)::int FROM course_structure_nodes
       UNION ALL
       SELECT 'course_panel_entries', COUNT(*)::int FROM course_panel_entries
@@ -683,6 +910,14 @@ export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
       SELECT 'teacher_student_notes', COUNT(*)::int FROM teacher_student_notes
       UNION ALL
       SELECT 'teacher_audit_logs', COUNT(*)::int FROM teacher_audit_logs
+      UNION ALL
+      SELECT 'login_email_codes', COUNT(*)::int FROM login_email_codes
+      UNION ALL
+      SELECT 'campus_sessions', COUNT(*)::int FROM campus_sessions
+      UNION ALL
+      SELECT 'registration_email_verifications', COUNT(*)::int FROM registration_email_verifications
+      UNION ALL
+      SELECT 'account_recovery_requests', COUNT(*)::int FROM account_recovery_requests
     `);
 
     const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -752,3 +987,490 @@ export async function getSqlSystemStatus(): Promise<SqlSystemStatusResult> {
     dbError('getSqlSystemStatus', error);
   }
 }
+
+export async function findSqlUserByCedula(cedula: string) {
+  try {
+    const cleanCedula = cedula.trim();
+    const rows = await db
+      .select()
+      .from(campusUsers)
+      .where(eq(campusUsers.cedula, cleanCedula))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('findSqlUserByCedula', error);
+  }
+}
+
+export async function createLoginEmailCode(input: {
+  id: string;
+  uid: string;
+  cedula: string;
+  contactEmail: string;
+  displayName: string;
+  codeSalt: string;
+  codeHash: string;
+  maxAttempts: number;
+  expiresAt: Date;
+}) {
+  try {
+    const cleanCedula = input.cedula.trim();
+    const cleanEmail = input.contactEmail.trim().toLowerCase();
+
+    await db
+      .update(loginEmailCodes)
+      .set({ status: 'expired' })
+      .where(
+        and(
+          eq(loginEmailCodes.cedula, cleanCedula),
+          eq(loginEmailCodes.status, 'pending')
+        )
+      );
+
+    const rows = await db
+      .insert(loginEmailCodes)
+      .values({
+        id: input.id,
+        uid: input.uid,
+        cedula: cleanCedula,
+        contactEmail: cleanEmail,
+        displayName: input.displayName.slice(0, 160),
+        codeSalt: input.codeSalt,
+        codeHash: input.codeHash,
+        attempts: 0,
+        maxAttempts: input.maxAttempts,
+        status: 'pending',
+        expiresAt: input.expiresAt,
+        createdAt: new Date(),
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    dbError('createLoginEmailCode', error);
+  }
+}
+
+export async function getLatestPendingLoginCode(cedula: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(loginEmailCodes)
+      .where(
+        and(
+          eq(loginEmailCodes.cedula, cedula.trim()),
+          eq(loginEmailCodes.status, 'pending')
+        )
+      )
+      .orderBy(desc(loginEmailCodes.createdAt))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getLatestPendingLoginCode', error);
+  }
+}
+
+export async function incrementLoginCodeAttempts(
+  id: string,
+  nextStatus?: 'locked' | 'expired'
+) {
+  try {
+    await db
+      .update(loginEmailCodes)
+      .set({
+        attempts: sql`${loginEmailCodes.attempts} + 1`,
+        ...(nextStatus ? { status: nextStatus } : {}),
+      })
+      .where(eq(loginEmailCodes.id, id));
+  } catch (error) {
+    dbError('incrementLoginCodeAttempts', error);
+  }
+}
+
+export async function markLoginCodeUsed(id: string) {
+  try {
+    const rows = await db
+      .update(loginEmailCodes)
+      .set({
+        status: 'used',
+        usedAt: new Date(),
+      })
+      .where(eq(loginEmailCodes.id, id))
+      .returning();
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('markLoginCodeUsed', error);
+  }
+}
+
+export async function createCampusSession(input: {
+  id: string;
+  tokenHash: string;
+  uid: string;
+  cedula: string;
+  email: string;
+  userAgent: string;
+  ipAddress: string;
+  expiresAt: Date;
+}) {
+  try {
+    const rows = await db
+      .insert(campusSessions)
+      .values({
+        id: input.id,
+        tokenHash: input.tokenHash,
+        uid: input.uid,
+        cedula: input.cedula,
+        email: input.email,
+        userAgent: input.userAgent.slice(0, 260),
+        ipAddress: input.ipAddress.slice(0, 80),
+        expiresAt: input.expiresAt,
+        createdAt: new Date(),
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    dbError('createCampusSession', error);
+  }
+}
+
+export async function getActiveCampusSessionByTokenHash(tokenHash: string) {
+  try {
+    const now = new Date();
+    const rows = await db
+      .select()
+      .from(campusSessions)
+      .where(
+        and(
+          eq(campusSessions.tokenHash, tokenHash),
+          isNull(campusSessions.revokedAt),
+          gt(campusSessions.expiresAt, now)
+        )
+      )
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getActiveCampusSessionByTokenHash', error);
+  }
+}
+
+export async function revokeCampusSessionByTokenHash(tokenHash: string) {
+  try {
+    await db
+      .update(campusSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(campusSessions.tokenHash, tokenHash), isNull(campusSessions.revokedAt)));
+  } catch (error) {
+    dbError('revokeCampusSessionByTokenHash', error);
+  }
+}
+
+export async function revokeAllCampusSessionsForUid(uid: string) {
+  try {
+    await db
+      .update(campusSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(campusSessions.uid, uid), isNull(campusSessions.revokedAt)));
+  } catch (error) {
+    dbError('revokeAllCampusSessionsForUid', error);
+  }
+}
+
+export async function createAccountRecoveryRequest(input: {
+  id: string;
+  referenceCode: string;
+  uid: string;
+  cedula: string;
+  displayName: string;
+  contactEmail: string;
+  codeSalt: string;
+  codeHash: string;
+  expiresAt: Date;
+}) {
+  try {
+    await db
+      .update(accountRecoveryRequests)
+      .set({ status: 'expired' })
+      .where(
+        and(
+          eq(accountRecoveryRequests.cedula, input.cedula),
+          eq(accountRecoveryRequests.status, 'code_sent')
+        )
+      );
+
+    const rows = await db
+      .insert(accountRecoveryRequests)
+      .values({
+        id: input.id,
+        referenceCode: input.referenceCode,
+        uid: input.uid,
+        cedula: input.cedula,
+        displayName: input.displayName,
+        contactEmail: input.contactEmail,
+        codeSalt: input.codeSalt,
+        codeHash: input.codeHash,
+        attempts: 0,
+        status: 'code_sent',
+        expiresAt: input.expiresAt,
+        createdAt: new Date(),
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    dbError('createAccountRecoveryRequest', error);
+  }
+}
+
+export async function getLatestActiveRecoveryRequest(cedula: string) {
+  try {
+    const rows = await db
+      .select()
+      .from(accountRecoveryRequests)
+      .where(
+        and(
+          eq(accountRecoveryRequests.cedula, cedula.trim()),
+          eq(accountRecoveryRequests.status, 'code_sent')
+        )
+      )
+      .orderBy(desc(accountRecoveryRequests.createdAt))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getLatestActiveRecoveryRequest', error);
+  }
+}
+
+export async function incrementRecoveryAttempts(id: string, lockAsExpired: boolean) {
+  try {
+    await db
+      .update(accountRecoveryRequests)
+      .set({
+        attempts: sql`${accountRecoveryRequests.attempts} + 1`,
+        ...(lockAsExpired ? { status: 'expired' } : {}),
+      })
+      .where(eq(accountRecoveryRequests.id, id));
+  } catch (error) {
+    dbError('incrementRecoveryAttempts', error);
+  }
+}
+
+export async function markRecoveryRequestVerified(
+  id: string,
+  resetTokenHash?: string,
+  resetTokenExpiresAt?: Date
+) {
+  try {
+    const now = new Date();
+    const rows = await db
+      .update(accountRecoveryRequests)
+      .set({
+        status: 'verified',
+        verifiedAt: now,
+        ...(resetTokenHash ? { resetTokenHash } : {}),
+        ...(resetTokenExpiresAt ? { resetTokenExpiresAt } : {}),
+      })
+      .where(eq(accountRecoveryRequests.id, id))
+      .returning();
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('markRecoveryRequestVerified', error);
+  }
+}
+
+export async function getVerifiedRecoveryRequestByResetToken(
+  cedula: string,
+  resetTokenHash: string
+) {
+  try {
+    const now = new Date();
+    const rows = await db
+      .select()
+      .from(accountRecoveryRequests)
+      .where(
+        and(
+          eq(accountRecoveryRequests.cedula, cedula.trim()),
+          eq(accountRecoveryRequests.status, 'verified'),
+          eq(accountRecoveryRequests.resetTokenHash, resetTokenHash),
+          gt(accountRecoveryRequests.resetTokenExpiresAt, now)
+        )
+      )
+      .orderBy(desc(accountRecoveryRequests.verifiedAt))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getVerifiedRecoveryRequestByResetToken', error);
+  }
+}
+
+export async function completeRecoveryPasswordReset(id: string) {
+  try {
+    const rows = await db
+      .update(accountRecoveryRequests)
+      .set({
+        status: 'resolved',
+        resetTokenHash: '',
+        resetTokenExpiresAt: null,
+        resolvedAt: new Date(),
+        resolvedByName: 'Restablecido por el usuario',
+      })
+      .where(eq(accountRecoveryRequests.id, id))
+      .returning();
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('completeRecoveryPasswordReset', error);
+  }
+}
+
+export async function listSqlRecoveryRequests() {
+  try {
+    const rows = await db
+      .select({
+        id: accountRecoveryRequests.id,
+        referenceCode: accountRecoveryRequests.referenceCode,
+        uid: accountRecoveryRequests.uid,
+        cedula: accountRecoveryRequests.cedula,
+        displayName: accountRecoveryRequests.displayName,
+        contactEmail: accountRecoveryRequests.contactEmail,
+        status: accountRecoveryRequests.status,
+        verifiedAt: accountRecoveryRequests.verifiedAt,
+        resolvedAt: accountRecoveryRequests.resolvedAt,
+        resolvedByName: accountRecoveryRequests.resolvedByName,
+        createdAt: accountRecoveryRequests.createdAt,
+      })
+      .from(accountRecoveryRequests)
+      .where(inArray(accountRecoveryRequests.status, ['verified', 'resolved']))
+      .orderBy(desc(accountRecoveryRequests.createdAt))
+      .limit(100);
+    return rows;
+  } catch (error) {
+    dbError('listSqlRecoveryRequests', error);
+  }
+}
+
+export async function resolveSqlRecoveryRequest(id: string, resolvedByName: string) {
+  try {
+    const rows = await db
+      .update(accountRecoveryRequests)
+      .set({
+        status: 'resolved',
+        resolvedAt: new Date(),
+        resolvedByName: resolvedByName.slice(0, 160),
+      })
+      .where(eq(accountRecoveryRequests.id, id))
+      .returning({
+        id: accountRecoveryRequests.id,
+        referenceCode: accountRecoveryRequests.referenceCode,
+        status: accountRecoveryRequests.status,
+        resolvedAt: accountRecoveryRequests.resolvedAt,
+        resolvedByName: accountRecoveryRequests.resolvedByName,
+      });
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('resolveSqlRecoveryRequest', error);
+  }
+}
+
+export async function createRegistrationEmailVerification(input: {
+  id: string;
+  cedula: string;
+  contactEmail: string;
+  displayName: string;
+  codeSalt: string;
+  codeHash: string;
+  maxAttempts: number;
+  expiresAt: Date;
+}) {
+  try {
+    const cleanCedula = input.cedula.trim();
+    const cleanEmail = input.contactEmail.trim().toLowerCase();
+
+    await db
+      .update(registrationEmailVerifications)
+      .set({ status: 'expired' })
+      .where(
+        and(
+          eq(registrationEmailVerifications.cedula, cleanCedula),
+          eq(registrationEmailVerifications.status, 'pending')
+        )
+      );
+
+    const rows = await db
+      .insert(registrationEmailVerifications)
+      .values({
+        id: input.id,
+        cedula: cleanCedula,
+        contactEmail: cleanEmail,
+        displayName: input.displayName.slice(0, 160),
+        codeSalt: input.codeSalt,
+        codeHash: input.codeHash,
+        attempts: 0,
+        maxAttempts: input.maxAttempts,
+        status: 'pending',
+        expiresAt: input.expiresAt,
+        createdAt: new Date(),
+      })
+      .returning();
+    return rows[0];
+  } catch (error) {
+    dbError('createRegistrationEmailVerification', error);
+  }
+}
+
+export async function getLatestPendingRegistrationVerification(
+  cedula: string,
+  contactEmail: string
+) {
+  try {
+    const cleanCedula = cedula.trim();
+    const cleanEmail = contactEmail.trim().toLowerCase();
+    const rows = await db
+      .select()
+      .from(registrationEmailVerifications)
+      .where(
+        and(
+          eq(registrationEmailVerifications.cedula, cleanCedula),
+          eq(registrationEmailVerifications.contactEmail, cleanEmail),
+          eq(registrationEmailVerifications.status, 'pending')
+        )
+      )
+      .orderBy(desc(registrationEmailVerifications.createdAt))
+      .limit(1);
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('getLatestPendingRegistrationVerification', error);
+  }
+}
+
+export async function incrementRegistrationVerificationAttempts(
+  id: string,
+  nextStatus?: 'locked' | 'expired'
+) {
+  try {
+    await db
+      .update(registrationEmailVerifications)
+      .set({
+        attempts: sql`${registrationEmailVerifications.attempts} + 1`,
+        ...(nextStatus ? { status: nextStatus } : {}),
+      })
+      .where(eq(registrationEmailVerifications.id, id));
+  } catch (error) {
+    dbError('incrementRegistrationVerificationAttempts', error);
+  }
+}
+
+export async function markRegistrationVerificationVerified(id: string) {
+  try {
+    const rows = await db
+      .update(registrationEmailVerifications)
+      .set({
+        status: 'verified',
+        verifiedAt: new Date(),
+      })
+      .where(eq(registrationEmailVerifications.id, id))
+      .returning();
+    return rows[0] ?? null;
+  } catch (error) {
+    dbError('markRegistrationVerificationVerified', error);
+  }
+}
+
+
